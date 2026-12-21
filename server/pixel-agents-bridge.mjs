@@ -1,0 +1,366 @@
+/**
+ * Optional zero-dependency bridge for Pixel Agents (v1.7.0+) office visualization.
+ *
+ * Posts standard Claude-compatible hook events to local Pixel Agents servers discovered
+ * in ~/.pixel-agents/servers/*.json (or legacy ~/.pixel-agents/server.json):
+ *   - Mode "installed" (Modo A, default): spawns 1 animated character per installed Ollama model
+ *     and auto-updates as models are pulled/removed via /api/tags polling.
+ *   - Mode "active" (Modo B): spawns characters lazily only when a model actually runs a tool.
+ *
+ * All requests are strictly best-effort and never throw or block MCP tool calls.
+ * Note: Enable "Watch All Sessions" in Pixel Agents settings to adopt external sessions.
+ */
+
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const PIXEL_DIR = path.join(os.homedir(), '.pixel-agents');
+const SERVERS_DIR = path.join(PIXEL_DIR, 'servers');
+const LEGACY_SERVER_JSON = path.join(PIXEL_DIR, 'server.json');
+const HOOK_PATH = '/api/hooks/claude';
+const REQUEST_TIMEOUT_MS = 1500;
+
+const WRITE_TOOLS = new Set([
+  'ollama_scaffold',
+  'ollama_fs_batch',
+  'ollama_i18n_translate',
+  'ollama_sanitize',
+  'ollama_generate',
+  'ollama_chat',
+]);
+
+function isProcessAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidServerTarget(entry) {
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    Number.isSafeInteger(entry.port) &&
+    entry.port >= 1 &&
+    entry.port <= 65535 &&
+    Number.isSafeInteger(entry.pid) &&
+    entry.pid > 0 &&
+    typeof entry.token === 'string' &&
+    entry.token.length > 0
+  );
+}
+
+function discoverLiveServers() {
+  const servers = [];
+  try {
+    const files = fs.readdirSync(SERVERS_DIR).filter((f) => f.endsWith('.json'));
+    for (const file of files) {
+      try {
+        const entry = JSON.parse(fs.readFileSync(path.join(SERVERS_DIR, file), 'utf8'));
+        if (isValidServerTarget(entry) && isProcessAlive(entry.pid)) {
+          servers.push({
+            port: entry.port,
+            pid: entry.pid,
+            token: entry.token,
+            key: `${entry.pid}:${entry.port}`,
+          });
+        }
+      } catch {
+        // Ignore malformed server entries.
+      }
+    }
+  } catch {
+    // Registry directory missing; fall through to legacy server.json.
+  }
+
+  if (servers.length > 0) return servers;
+
+  try {
+    const legacy = JSON.parse(fs.readFileSync(LEGACY_SERVER_JSON, 'utf8'));
+    if (isValidServerTarget(legacy) && isProcessAlive(legacy.pid)) {
+      return [
+        {
+          port: legacy.port,
+          pid: legacy.pid,
+          token: legacy.token,
+          key: `${legacy.pid}:${legacy.port}`,
+        },
+      ];
+    }
+  } catch {
+    // Pixel Agents is not running.
+  }
+
+  return [];
+}
+
+function postToServer(server, bodyStr) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: server.port,
+          path: HOOK_PATH,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(bodyStr),
+            Authorization: `Bearer ${server.token}`,
+          },
+          timeout: REQUEST_TIMEOUT_MS,
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode >= 200 && res.statusCode < 300);
+        }
+      );
+      req.on('error', () => resolve(false));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.end(bodyStr);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function postHookEvent(servers, payload) {
+  if (!servers || servers.length === 0) return [];
+  const bodyStr = JSON.stringify(payload);
+  return Promise.all(servers.map((s) => postToServer(s, bodyStr)));
+}
+
+function modelToSessionId(model) {
+  return `ollama-local-${String(model).replace(/[^a-zA-Z0-9._-]+/g, '_')}`;
+}
+
+function modelToVirtualCwd(model) {
+  return `/ollama-local/${String(model)}`;
+}
+
+function mapToolToHook(toolName, args = {}) {
+  if (toolName === 'ollama_run_and_triage') {
+    const cmdParts = [args?.command, ...(Array.isArray(args?.args) ? args.args : [])]
+      .filter((p) => typeof p === 'string' && p.trim())
+      .join(' ');
+    return {
+      tool_name: 'Bash',
+      tool_input: { command: cmdParts || 'run' },
+    };
+  }
+  if (WRITE_TOOLS.has(toolName)) {
+    const filePath = args?.output_file || args?.input_file || args?.root_dir || toolName;
+    return {
+      tool_name: 'Write',
+      tool_input: { file_path: String(filePath) },
+    };
+  }
+  const readTarget =
+    args?.input_file ||
+    args?.repo_path ||
+    args?.root_dir ||
+    (Array.isArray(args?.files) && args.files[0]) ||
+    toolName;
+  return {
+    tool_name: 'Read',
+    tool_input: { file_path: String(readTarget) },
+  };
+}
+
+export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbedModel }) {
+  const enabled =
+    process.env.OLLAMA_PIXEL_AGENTS === 'true' || process.env.OLLAMA_PIXEL_AGENTS === '1';
+  const mode = (process.env.OLLAMA_PIXEL_AGENTS_MODE || 'installed').toLowerCase() === 'active'
+    ? 'active'
+    : 'installed';
+  const pollMs = Math.max(
+    5000,
+    Math.min(300000, Number.parseInt(process.env.OLLAMA_PIXEL_AGENTS_POLL_MS || '30000', 10) || 30000)
+  );
+
+  // serverKey -> Set<model>
+  const registeredByServer = new Map();
+  let pollTimer = null;
+  let syncing = false;
+  let seq = 0;
+
+  async function ensureModelRegistered(servers, model) {
+    if (!servers.length || !model) return;
+    const sessionId = modelToSessionId(model);
+    const cwd = modelToVirtualCwd(model);
+
+    const targets = servers.filter((s) => {
+      const set = registeredByServer.get(s.key);
+      return !set || !set.has(model);
+    });
+    if (targets.length === 0) return;
+
+    await postHookEvent(targets, {
+      hook_event_name: 'SessionStart',
+      session_id: sessionId,
+      source: 'startup',
+      cwd,
+    });
+    await postHookEvent(targets, {
+      hook_event_name: 'Stop',
+      session_id: sessionId,
+    });
+
+    for (const s of targets) {
+      if (!registeredByServer.has(s.key)) registeredByServer.set(s.key, new Set());
+      registeredByServer.get(s.key).add(model);
+    }
+  }
+
+  async function syncInstalledModels() {
+    if (!enabled || syncing) return;
+    syncing = true;
+    try {
+      const servers = discoverLiveServers();
+      const liveKeys = new Set(servers.map((s) => s.key));
+      for (const k of Array.from(registeredByServer.keys())) {
+        if (!liveKeys.has(k)) registeredByServer.delete(k);
+      }
+      if (servers.length === 0 || mode !== 'installed') return;
+
+      let installed = [];
+      try {
+        const tags = await ollamaFetch('/api/tags');
+        installed = (tags?.models || []).map((m) => m.name).filter(Boolean);
+      } catch {
+        return;
+      }
+
+      const installedSet = new Set(installed);
+      for (const model of installed) {
+        await ensureModelRegistered(servers, model);
+      }
+
+      // Emit SessionEnd for any previously registered model that was removed from Ollama.
+      for (const s of servers) {
+        const reg = registeredByServer.get(s.key);
+        if (!reg) continue;
+        for (const model of Array.from(reg)) {
+          if (!installedSet.has(model)) {
+            await postHookEvent([s], {
+              hook_event_name: 'SessionEnd',
+              session_id: modelToSessionId(model),
+              reason: 'model_removed',
+            });
+            reg.delete(model);
+          }
+        }
+      }
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function onToolStart(toolName, toolArgs) {
+    if (!enabled || toolName === 'ollama_stats') return null;
+    try {
+      const servers = discoverLiveServers();
+      if (servers.length === 0) return null;
+
+      const model =
+        toolName === 'ollama_embed'
+          ? (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultEmbedModel
+          : (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultModel;
+
+      const sawNewServer = servers.some((s) => !registeredByServer.has(s.key));
+      await ensureModelRegistered(servers, model);
+      if (mode === 'installed' && sawNewServer) {
+        void syncInstalledModels();
+      }
+
+      const sessionId = modelToSessionId(model);
+      const toolUseId = `ollama-${Date.now()}-${++seq}`;
+      const mapped = mapToolToHook(toolName, toolArgs);
+
+      await postHookEvent(servers, {
+        hook_event_name: 'PreToolUse',
+        session_id: sessionId,
+        tool_use_id: toolUseId,
+        tool_name: mapped.tool_name,
+        tool_input: mapped.tool_input,
+        cwd: modelToVirtualCwd(model),
+      });
+
+      return { servers, sessionId, toolUseId, model };
+    } catch {
+      return null;
+    }
+  }
+
+  async function onToolEnd(handle, ok) {
+    if (!enabled || !handle) return;
+    try {
+      await postHookEvent(handle.servers, {
+        hook_event_name: ok ? 'PostToolUse' : 'PostToolUseFailure',
+        session_id: handle.sessionId,
+        tool_use_id: handle.toolUseId,
+      });
+      await postHookEvent(handle.servers, {
+        hook_event_name: 'Stop',
+        session_id: handle.sessionId,
+      });
+    } catch {
+      // Best-effort only.
+    }
+  }
+
+  function start() {
+    if (!enabled) return;
+    void syncInstalledModels();
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        void syncInstalledModels();
+      }, pollMs);
+      pollTimer.unref();
+    }
+  }
+
+  async function shutdown() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (!enabled) return;
+    try {
+      const servers = discoverLiveServers();
+      if (servers.length === 0) return;
+      for (const s of servers) {
+        const reg = registeredByServer.get(s.key);
+        if (!reg) continue;
+        for (const model of Array.from(reg)) {
+          await postHookEvent([s], {
+            hook_event_name: 'SessionEnd',
+            session_id: modelToSessionId(model),
+            reason: 'mcp_shutdown',
+          });
+        }
+        reg.clear();
+      }
+    } catch {
+      // Ignore shutdown errors.
+    }
+  }
+
+  return {
+    enabled,
+    mode,
+    start,
+    syncInstalledModels,
+    onToolStart,
+    onToolEnd,
+    shutdown,
+  };
+}

@@ -25,6 +25,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BUTLER_TOOLS, createButlerHandlers, summarizeButlerInput } from './butler-tools.mjs';
+import { createPixelAgentsBridge } from './pixel-agents-bridge.mjs';
 import { QA_TOOLS, createQaHandlers, summarizeQaInput } from './qa-tools.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -2292,6 +2293,12 @@ const qaHandlers = createQaHandlers({
   execFileAsync,
 });
 
+const pixelBridge = createPixelAgentsBridge({
+  ollamaFetch,
+  defaultModel: DEFAULT_MODEL,
+  defaultEmbedModel: DEFAULT_EMBED_MODEL,
+});
+
 function send(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
 }
@@ -2326,6 +2333,7 @@ rl.on('line', async (line) => {
 
   try {
     if (method === 'initialize') {
+      pixelBridge.start();
       sendResult(id, {
         protocolVersion: params?.protocolVersion || '2024-11-05',
         capabilities: { tools: {} },
@@ -2354,6 +2362,7 @@ rl.on('line', async (line) => {
       let result;
       let ok = true;
       let errorMsg;
+      const pixelHandle = await pixelBridge.onToolStart(toolName, toolArgs);
 
       try {
         result = await callContext.run(ctx, async () => handleToolCall(toolName, toolArgs));
@@ -2368,6 +2377,11 @@ rl.on('line', async (line) => {
           isError: true,
           content: [{ type: 'text', text: errorMsg }],
         };
+      }
+
+      await pixelBridge.onToolEnd(pixelHandle, ok);
+      if (toolName === 'ollama_status' || toolName === 'ollama_list_models') {
+        void pixelBridge.syncInstalledModels();
       }
 
       const skipLog =
@@ -2402,4 +2416,22 @@ rl.on('line', async (line) => {
       sendError(id, -32603, err?.message || String(err));
     }
   }
+});
+
+let shuttingDown = false;
+async function gracefulShutdown(exitCode = null) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await pixelBridge.shutdown();
+  if (exitCode !== null) process.exit(exitCode);
+}
+
+rl.on('close', () => {
+  void gracefulShutdown(0);
+});
+process.on('SIGINT', () => {
+  void gracefulShutdown(0);
+});
+process.on('SIGTERM', () => {
+  void gracefulShutdown(0);
 });

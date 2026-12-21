@@ -9,6 +9,7 @@ Instead of spending cloud tokens reading huge build logs, large git diffs, full 
 Filter exposed tools via `OLLAMA_TOOL_GROUPS` (e.g. `core,agent,qa`) to keep cloud context lean. By default, all 5 groups are enabled.
 
 ### `core` (11)
+
 - **`ollama_status`** — Check server reachability, Ollama version, whether `OLLAMA_DEFAULT_MODEL` is installed, loaded VRAM (`/api/ps`), and active `enabledToolGroups` / `enabledToolsCount`.
 - **`ollama_list_models`** — List all locally installed Ollama models with size and quantization details.
 - **`ollama_generate`** — Single-prompt text/multimodal generation (`input_file`, `output_file`, `image_paths`, `think`, `num_ctx`, `keep_alive`, `format`, `validate_json`, and local second-pass `verify` / `verify_model`).
@@ -22,18 +23,22 @@ Filter exposed tools via `OLLAMA_TOOL_GROUPS` (e.g. `core,agent,qa`) to keep clo
 - **`ollama_embed`** — Generate local vector embeddings via `/api/embed` (defaults to `nomic-embed-text`).
 
 ### `agent` (3)
+
 - **`ollama_agent`** — Safe, read-only multi-step local tool-calling agent strictly confined to `root_dir` (`list_files`, `read_file`, `search_text`, `git_status`, `git_diff`), with `max_steps` (1–12), optional `include_trace`, and `output_file`.
 - **`ollama_repo_map`** — Compact deterministic code map (files, line counts, classes/functions/exports, optional imports) inside `root_dir` at 0 LLM tokens, with optional local summary (`summarize: true`).
 - **`ollama_extract`** — Surgical question-answering and line-cited excerpt extraction over 1..10 large local files without bloating cloud context.
 
 ### `fs` (2)
+
 - **`ollama_fs_batch`** — Safe batch `mkdir` / `move` / `copy` strictly confined to `root_dir` (`dry_run: true` by default, no deletes, no overwrites unless `overwrite: true`, chained ops supported, optional `use_git_mv`, and 0-token `check_references`). Requires `OLLAMA_ALLOW_WRITE=true` when `dry_run: false`.
 - **`ollama_scaffold`** — Create folder structures and static or locally generated boilerplate files inside `root_dir` (`dry_run: true` by default, optional `context_files` and `instructions`). Requires `OLLAMA_ALLOW_WRITE=true` when `dry_run: false`.
 
 ### `i18n` (1)
+
 - **`ollama_i18n_translate`** — Batch translate Android `strings.xml` or JSON locale files locally, preserving `translatable="false"` and already-translated keys (`existing_target_file`), and deterministically validating placeholders (`%1$s`, `%2$d`, `{name}`, `{{var}}`).
 
 ### `qa` (3)
+
 - **`ollama_sanitize`** — Deterministically redact secrets and PII (`emails`, `home_paths`, `api_keys`, `jwt`, `private_keys`, non-loopback `ips`, `phones`, plus `custom_terms`) at 0 LLM tokens, with optional local `use_llm_audit: true` pass.
 - **`ollama_run_and_triage`** — Allowlisted build/test/lint runner via `execFile` (no shell). Returns compact status at 0 LLM tokens on pass; auto-triages log locally into JSON on failure. Requires `OLLAMA_ALLOW_RUN=true`.
 - **`ollama_review_changes`** — Pre-commit / pre-PR git diff audit combining 0-token deterministic checks (debug prints, `TODO`/`FIXME`, potential secrets/home paths) with optional local LLM risk review.
@@ -43,6 +48,7 @@ Filter exposed tools via `OLLAMA_TOOL_GROUPS` (e.g. `core,agent,qa`) to keep clo
 1. **Node.js `>= 18`** (zero external dependencies — no `npm install` needed).
 2. **Ollama** installed and running (`ollama serve`).
 3. Run the auto-setup diagnostic to detect your OS, RAM, GPU, exact `node` binary path (`nvm`/`fnm`/Flatpak friendly), Ollama models, and print a ready-to-paste `mcp.json`:
+
    ```bash
    npm run setup
    # or target a specific IDE / lean tool subset:
@@ -125,6 +131,9 @@ Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json
 | `OLLAMA_ALLOW_RUN` | `false` | Set to `true` (or `1`) to enable `ollama_run_and_triage`. |
 | `OLLAMA_EXTRA_COMMANDS` | *(empty)* | Optional comma-separated extra allowlisted command names for `ollama_run_and_triage`. |
 | `OLLAMA_ALLOWED_ROOTS` | *(empty)* | Optional list of allowed absolute root directories for write/run ops (`:` separated on Linux/macOS, `;` on Windows). |
+| `OLLAMA_PIXEL_AGENTS` | `false` | Set to `true` to show Ollama models as animated characters in Pixel Agents (`v1.7+`; requires **Watch All Sessions**). |
+| `OLLAMA_PIXEL_AGENTS_MODE` | `installed` | `installed` (1 character per installed model) or `active` (spawn lazily on first tool call). |
+| `OLLAMA_PIXEL_AGENTS_POLL_MS` | `30000` | Optional `/api/tags` refresh interval (ms) in `installed` mode. |
 
 ## Measuring Real Work (`activity.jsonl` & CLI Report)
 
@@ -143,10 +152,10 @@ node scripts/activity-report.mjs --tool ollama_agent --json
 # Live watch while your cloud agent works
 npm run report:follow
 # or raw JSONL:
-tail -F activity.jsonl
+tail -F l
 ```
 
-From any AI chat you can also call `ollama_stats` with `{ "recent": 10 }` (or `{ "clear_log": true }` to empty `activity.jsonl`, `{ "reset": true }` to zero `stats.json`).
+From any AI chat you can also call `ollama_stats` with `{ "recent": 10 }` (or `{ "clear_log": true }` to empty `l`, `{ "reset": true }` to zero `stats.json`).
 
 ## Smoke Testing
 
