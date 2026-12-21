@@ -31,6 +31,8 @@ const WRITE_TOOLS = new Set([
   'ollama_sanitize',
   'ollama_generate',
   'ollama_chat',
+  'ollama_generate_tests',
+  'ollama_release_notes',
 ]);
 
 function isProcessAlive(pid) {
@@ -150,8 +152,8 @@ function modelToVirtualCwd(model) {
 }
 
 function modelToSafeDirName(model) {
-  const raw = String(model).replace(/[/\\]+/g, '_');
-  return process.platform === 'win32' ? raw.replace(/:/g, '-') : raw;
+  const raw = String(model).replace(/[/\\-]+/g, '_');
+  return process.platform === 'win32' ? raw.replace(/:/g, '_') : raw;
 }
 
 function ensureTranscriptAnchor(model, sessionId) {
@@ -432,19 +434,14 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     }
   }
 
-  async function onToolStart(toolName, toolArgs) {
+  async function onModelActivityStart(explicitModel, toolName, toolArgs) {
     if (!enabled || toolName === 'ollama_stats') return null;
     try {
       const servers = discoverLiveServers();
       if (servers.length === 0) return null;
 
-      const rawModel =
-        typeof resolveModel === 'function'
-          ? resolveModel(toolName, toolArgs)
-          : toolName === 'ollama_embed'
-            ? (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultEmbedModel
-            : (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultModel;
-      const model = canonicalizeModelName(rawModel);
+      const model = canonicalizeModelName(explicitModel);
+      if (!model) return null;
 
       const sawNewServer = servers.some((s) => !registeredByServer.has(s.key));
       await ensureModelRegistered(servers, model, { forceMetadata: true });
@@ -482,6 +479,17 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     } catch {
       return null;
     }
+  }
+
+  async function onToolStart(toolName, toolArgs) {
+    if (!enabled || toolName === 'ollama_stats') return null;
+    const rawModel =
+      typeof resolveModel === 'function'
+        ? resolveModel(toolName, toolArgs)
+        : toolName === 'ollama_embed'
+          ? (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultEmbedModel
+          : (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultModel;
+    return onModelActivityStart(rawModel, toolName, toolArgs);
   }
 
   async function onToolEnd(handle, ok) {
@@ -548,6 +556,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     start,
     syncInstalledModels,
     onToolStart,
+    onModelActivityStart,
     onToolEnd,
     shutdown,
   };

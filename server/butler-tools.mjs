@@ -713,6 +713,8 @@ export function createButlerHandlers(deps) {
     execFileAsync,
   } = deps;
   const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
+  const MAX_SYMBOL_CACHE = 2000;
+  const repoMapSymbolCache = new Map();
 
   async function translateInBatches(keyValueMap, { targetLanguage, sourceLanguage, context, batchSize, args }) {
     const keys = Object.keys(keyValueMap);
@@ -835,6 +837,7 @@ export function createButlerHandlers(deps) {
 
       const entries = [];
       let truncated = false;
+      let cacheHits = 0;
 
       async function walk(dir, depth) {
         if (entries.length >= maxFiles) {
@@ -857,11 +860,24 @@ export function createButlerHandlers(deps) {
             if (!extSet.has(ext)) continue;
             const st = await fs.stat(full).catch(() => null);
             if (!st || st.size > 1024 * 1024) continue;
-            if (await isBinaryBuffer(full).catch(() => true)) continue;
-            const text = await fs.readFile(full, 'utf8').catch(() => null);
-            if (text === null) continue;
+            const cacheKey = `${full}|${includeImports ? '1' : '0'}`;
+            const cached = repoMapSymbolCache.get(cacheKey);
+            let info;
+            if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+              info = cached.info;
+              cacheHits += 1;
+            } else {
+              if (await isBinaryBuffer(full).catch(() => true)) continue;
+              const text = await fs.readFile(full, 'utf8').catch(() => null);
+              if (text === null) continue;
+              info = extractSymbolsFromText(ext, text, includeImports);
+              if (repoMapSymbolCache.size >= MAX_SYMBOL_CACHE) {
+                const oldestKey = repoMapSymbolCache.keys().next().value;
+                repoMapSymbolCache.delete(oldestKey);
+              }
+              repoMapSymbolCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, info });
+            }
             const rel = path.relative(rootReal, full).replace(/\\/g, '/');
-            const info = extractSymbolsFromText(ext, text, includeImports);
             entries.push({ path: rel, lines: info.lineCount, symbols: info.symbols, ...(info.imports ? { imports: info.imports } : {}) });
           }
         }
@@ -907,6 +923,7 @@ export function createButlerHandlers(deps) {
         root_dir: rootReal,
         files_mapped: entries.length,
         truncated,
+        ...(cacheHits > 0 ? { cache_hits: cacheHits } : {}),
         map: mapText,
         ...(summaryText !== undefined ? { summary: summaryText } : {}),
       };
@@ -922,6 +939,7 @@ export function createButlerHandlers(deps) {
                 ok: true,
                 files_mapped: entries.length,
                 truncated,
+                ...(cacheHits > 0 ? { cache_hits: cacheHits } : {}),
                 summarized: Boolean(summaryText),
                 output_file: args.output_file,
                 bytes: Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8'),

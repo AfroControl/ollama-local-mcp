@@ -24,6 +24,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { ADVANCED_TOOLS, createAdvancedHandlers, summarizeAdvancedInput } from './advanced-tools.mjs';
 import { BUTLER_TOOLS, createButlerHandlers, summarizeButlerInput } from './butler-tools.mjs';
 import { createPixelAgentsBridge } from './pixel-agents-bridge.mjs';
 import { QA_TOOLS, createQaHandlers, summarizeQaInput } from './qa-tools.mjs';
@@ -75,8 +76,20 @@ function hasImagesInArgs(toolName, args) {
 
 function resolveToolModel(toolName, args) {
   if (typeof args?.model === 'string' && args.model.trim()) return args.model.trim();
-  if (toolName === 'ollama_embed') return DEFAULT_EMBED_MODEL;
-  if (hasImagesInArgs(toolName, args)) return VISION_MODEL;
+  if (toolName === 'ollama_embed' || toolName === 'ollama_semantic_search') return DEFAULT_EMBED_MODEL;
+  if (toolName === 'ollama_visual_audit' || hasImagesInArgs(toolName, args)) return VISION_MODEL;
+  if (
+    (toolName === 'ollama_review_changes' || toolName === 'ollama_release_notes') &&
+    args?.deep === true
+  ) {
+    return VERIFY_MODEL || CODE_MODEL;
+  }
+  if (toolName === 'ollama_generate_tests' || toolName === 'ollama_release_notes') {
+    return CODE_MODEL;
+  }
+  if (toolName === 'ollama_agent') {
+    return args?.role === 'code' ? CODE_MODEL : DEFAULT_MODEL;
+  }
   if (CODE_TOOLS.has(toolName)) return CODE_MODEL;
   return DEFAULT_MODEL;
 }
@@ -92,7 +105,7 @@ const callContext = new AsyncLocalStorage();
 
 const SERVER_INFO = {
   name: 'ollama-local',
-  version: '1.6.0',
+  version: '1.7.0',
 };
 
 const ALL_TOOLS = [
@@ -625,6 +638,11 @@ const ALL_TOOLS = [
           type: 'boolean',
           description: 'Include compact tool-call trace in the response (default: false to minimize tokens).',
         },
+        role: {
+          type: 'string',
+          enum: ['code', 'general'],
+          description: 'Model role: "general" uses OLLAMA_DEFAULT_MODEL (default), "code" uses OLLAMA_CODE_MODEL.',
+        },
         model: {
           type: 'string',
           description: `Ollama model tag (defaults to ${DEFAULT_MODEL}).`,
@@ -648,6 +666,7 @@ const ALL_TOOLS = [
   },
   ...BUTLER_TOOLS,
   ...QA_TOOLS,
+  ...ADVANCED_TOOLS,
 ];
 
 const TOOL_GROUPS = {
@@ -664,10 +683,17 @@ const TOOL_GROUPS = {
     'ollama_stats',
     'ollama_embed',
   ],
-  agent: ['ollama_agent', 'ollama_repo_map', 'ollama_extract'],
+  agent: ['ollama_agent', 'ollama_repo_map', 'ollama_extract', 'ollama_semantic_search'],
   fs: ['ollama_fs_batch', 'ollama_scaffold'],
   i18n: ['ollama_i18n_translate'],
-  qa: ['ollama_sanitize', 'ollama_run_and_triage', 'ollama_review_changes'],
+  qa: [
+    'ollama_sanitize',
+    'ollama_run_and_triage',
+    'ollama_review_changes',
+    'ollama_visual_audit',
+    'ollama_generate_tests',
+    'ollama_release_notes',
+  ],
 };
 
 const ALL_TOOL_NAMES = new Set(ALL_TOOLS.map((t) => t.name));
@@ -944,7 +970,11 @@ function summarizeToolInput(toolName, args = {}) {
         clear_log: args.clear_log ? true : undefined,
       });
     default:
-      return summarizeButlerInput(toolName, args) || summarizeQaInput(toolName, args);
+      return (
+        summarizeButlerInput(toolName, args) ||
+        summarizeQaInput(toolName, args) ||
+        summarizeAdvancedInput(toolName, args)
+      );
   }
 }
 
@@ -1026,6 +1056,26 @@ async function runChatRaw(body, toolName = 'ollama_chat') {
     method: 'POST',
     body: JSON.stringify(body),
   });
+  await recordStats(toolName, body.model, data);
+  return data;
+}
+
+async function runEmbedRaw(body, toolName = 'ollama_embed') {
+  let data;
+  try {
+    data = await ollamaFetch('/api/embed', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const msg = err?.message || String(err);
+    if (err?.status === 404 || /not found/i.test(msg)) {
+      throw new Error(
+        `Embedding model "${body.model}" is not installed in Ollama. Pull it with "ollama pull ${body.model}" or pass an installed embedding model via the "model" parameter.`
+      );
+    }
+    throw err;
+  }
   await recordStats(toolName, body.model, data);
   return data;
 }
@@ -1164,6 +1214,57 @@ async function isBinaryBuffer(filePath) {
 function capToolOutput(text, maxChars = 12000) {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n... [truncated; total length: ${text.length} chars]`;
+}
+
+const AGENT_TOOL_NAMES = new Set(AGENT_TOOLS.map((t) => t.function.name));
+
+function parseFallbackToolCalls(content) {
+  if (typeof content !== 'string') return [];
+  const trimmed = content.trim();
+  if (!trimmed) return [];
+
+  const candidates = [];
+  const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match;
+  while ((match = tagRegex.exec(trimmed)) !== null) {
+    if (match[1]) candidates.push(match[1].trim());
+  }
+  if (candidates.length === 0) {
+    const unfenced = stripMarkdownCodeFences(trimmed).trim();
+    if (unfenced.startsWith('{') || unfenced.startsWith('[')) {
+      candidates.push(unfenced);
+    }
+  }
+
+  const parsedCalls = [];
+  for (const raw of candidates) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    for (const item of items) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.name === 'string' &&
+        AGENT_TOOL_NAMES.has(item.name) &&
+        item.arguments &&
+        typeof item.arguments === 'object' &&
+        !Array.isArray(item.arguments)
+      ) {
+        parsedCalls.push({
+          function: {
+            name: item.name,
+            arguments: item.arguments,
+          },
+        });
+      }
+    }
+  }
+  return parsedCalls;
 }
 
 async function executeAgentTool(rootDir, fnName, rawArgs) {
@@ -1637,7 +1738,22 @@ async function handleToolCall(name, args = {}) {
         if (args.format) verifyBody.format = args.format;
         if (options) verifyBody.options = options;
         applyCommonTopLevel(verifyBody, args);
-        output = (await runGenerateRaw(verifyBody, 'ollama_generate_verify')).response ?? '';
+        const verifyPixelHandle =
+          verifyModel !== model
+            ? await pixelBridge.onModelActivityStart(verifyModel, 'ollama_generate', {
+                ...args,
+                model: verifyModel,
+              })
+            : null;
+        let verifyOk = true;
+        try {
+          output = (await runGenerateRaw(verifyBody, 'ollama_generate_verify')).response ?? '';
+        } catch (err) {
+          verifyOk = false;
+          throw err;
+        } finally {
+          await pixelBridge.onToolEnd(verifyPixelHandle, verifyOk);
+        }
       }
 
       const shouldValidateJson = Boolean(args.validate_json || args.format);
@@ -2138,23 +2254,7 @@ async function handleToolCall(name, args = {}) {
       if (args.keep_alive !== undefined) body.keep_alive = args.keep_alive;
       else if (DEFAULT_KEEP_ALIVE !== undefined) body.keep_alive = DEFAULT_KEEP_ALIVE;
 
-      let data;
-      try {
-        data = await ollamaFetch('/api/embed', {
-          method: 'POST',
-          body: JSON.stringify(body),
-        });
-      } catch (err) {
-        const msg = err?.message || String(err);
-        if (err?.status === 404 || /not found/i.test(msg)) {
-          throw new Error(
-            `Embedding model "${model}" is not installed in Ollama. Pull it with "ollama pull ${model}" or pass an installed embedding model via the "model" parameter.`
-          );
-        }
-        throw err;
-      }
-
-      await recordStats('ollama_embed', model, data);
+      const data = await runEmbedRaw(body, 'ollama_embed');
 
       const embeddings = Array.isArray(data.embeddings) ? data.embeddings : [];
       const count = embeddings.length;
@@ -2200,11 +2300,12 @@ async function handleToolCall(name, args = {}) {
         1,
         Math.min(12, Number.isInteger(args.max_steps) ? args.max_steps : 6)
       );
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || (args.role === 'code' ? CODE_MODEL : DEFAULT_MODEL);
       const options = buildOptions({
         ...args,
         num_ctx: typeof args.num_ctx === 'number' ? args.num_ctx : DEFAULT_NUM_CTX,
         temperature: 0.2,
+        repeat_penalty: 1.1,
       });
 
       const messages = [
@@ -2239,7 +2340,9 @@ async function handleToolCall(name, args = {}) {
         const msg = data.message || { role: 'assistant', content: '' };
         messages.push(msg);
 
-        const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+        const nativeToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+        const toolCalls =
+          nativeToolCalls.length > 0 ? nativeToolCalls : parseFallbackToolCalls(msg.content);
         if (toolCalls.length === 0) {
           finalAnswer = (msg.content ?? '').trim();
           break;
@@ -2321,6 +2424,9 @@ async function handleToolCall(name, args = {}) {
       if (Object.prototype.hasOwnProperty.call(qaHandlers, name)) {
         return await qaHandlers[name](args);
       }
+      if (Object.prototype.hasOwnProperty.call(advancedHandlers, name)) {
+        return await advancedHandlers[name](args);
+      }
       throw new Error(`Unknown tool: ${name}`);
     }
   }
@@ -2344,6 +2450,7 @@ const butlerHandlers = createButlerHandlers({
 const qaHandlers = createQaHandlers({
   DEFAULT_MODEL,
   CODE_MODEL,
+  VERIFY_MODEL,
   DEFAULT_NUM_CTX,
   isBinaryBuffer,
   capToolOutput,
@@ -2354,6 +2461,28 @@ const qaHandlers = createQaHandlers({
   stripMarkdownCodeFences,
   validateJsonString,
   execFileAsync,
+});
+
+const advancedHandlers = createAdvancedHandlers({
+  DEFAULT_MODEL,
+  CODE_MODEL,
+  VISION_MODEL,
+  VERIFY_MODEL,
+  DEFAULT_EMBED_MODEL,
+  DEFAULT_NUM_CTX,
+  AGENT_IGNORED_DIRS,
+  isBinaryBuffer,
+  capToolOutput,
+  loadImagesBase64,
+  runGenerateRaw,
+  runGenerateWithContextRetry,
+  runEmbedRaw,
+  buildOptions,
+  applyCommonTopLevel,
+  stripMarkdownCodeFences,
+  validateJsonString,
+  execFileAsync,
+  qaHandlers,
 });
 
 const pixelBridge = createPixelAgentsBridge({

@@ -102,6 +102,7 @@ export function summarizeQaInput(toolName, args = {}) {
         staged: args.staged ? true : undefined,
         base_ref: args.base_ref || undefined,
         llm_review: args.include_llm_review === false ? false : true,
+        deep: args.deep ? true : undefined,
         output_file: args.output_file ? path.basename(args.output_file) : undefined,
       });
     default:
@@ -195,6 +196,10 @@ export const QA_TOOLS = [
           type: 'string',
           description: 'Optional absolute path to save the extraction JSON to disk.',
         },
+        bypass_cache: {
+          type: 'boolean',
+          description: 'Skip in-memory extraction cache for unchanged files (default: false).',
+        },
         model: {
           type: 'string',
           description: 'Optional Ollama model tag.',
@@ -238,6 +243,10 @@ export const QA_TOOLS = [
         include_llm_review: {
           type: 'boolean',
           description: 'Also run a structured local Ollama risk review over the diff (default: true).',
+        },
+        deep: {
+          type: 'boolean',
+          description: 'Use OLLAMA_VERIFY_MODEL (e.g. a larger 14B model) for a deeper local risk review (default: false).',
         },
         max_chars: {
           type: 'integer',
@@ -528,6 +537,7 @@ export function createQaHandlers(deps) {
   const {
     DEFAULT_MODEL,
     CODE_MODEL,
+    VERIFY_MODEL,
     DEFAULT_NUM_CTX,
     isBinaryBuffer,
     capToolOutput,
@@ -540,8 +550,11 @@ export function createQaHandlers(deps) {
     execFileAsync,
   } = deps;
   const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
+  const effectiveVerifyModel = VERIFY_MODEL || effectiveCodeModel;
   const effectiveDefaultNumCtx =
     Number.isInteger(DEFAULT_NUM_CTX) && DEFAULT_NUM_CTX >= 2048 ? DEFAULT_NUM_CTX : 16384;
+  const MAX_EXTRACT_CACHE = 40;
+  const extractCache = new Map();
 
   async function runWithContextRetry(buildBody, initialLimit, toolName) {
     try {
@@ -728,7 +741,8 @@ export function createQaHandlers(deps) {
         }
       }
 
-      const loadedFiles = [];
+      const fileMeta = [];
+      const resolvedFiles = [];
       for (const fp of args.files) {
         if (typeof fp !== 'string' || !fp.trim()) {
           throw new Error(`Invalid file path: ${JSON.stringify(fp)}`);
@@ -748,11 +762,58 @@ export function createQaHandlers(deps) {
         if (st.size > 2 * 1024 * 1024) {
           throw new Error(`File "${fp}" exceeds 2 MB limit (${st.size} bytes).`);
         }
+        const label = rootReal ? path.relative(rootReal, real).replace(/\\/g, '/') : fp;
+        fileMeta.push({ real, mtimeMs: st.mtimeMs, size: st.size });
+        resolvedFiles.push({ real, label, fp });
+      }
+
+      const model = args.model || effectiveCodeModel;
+      const cacheKey = JSON.stringify({
+        files: fileMeta,
+        question: args.question,
+        model,
+        effectiveNumCtx,
+        effectivePerFile,
+        think: args.think ?? null,
+      });
+
+      if (!args.bypass_cache && extractCache.has(cacheKey)) {
+        const cachedObj = extractCache.get(cacheKey);
+        extractCache.delete(cacheKey);
+        extractCache.set(cacheKey, cachedObj);
+        if (args.output_file) {
+          await fs.mkdir(path.dirname(args.output_file), { recursive: true });
+          await fs.writeFile(args.output_file, JSON.stringify(cachedObj, null, 2), 'utf8');
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    ok: true,
+                    cached: true,
+                    found: cachedObj.found,
+                    excerpts_count: Array.isArray(cachedObj.excerpts) ? cachedObj.excerpts.length : 0,
+                    output_file: args.output_file,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ ...cachedObj, cached: true }, null, 2) }],
+        };
+      }
+
+      const loadedFiles = [];
+      for (const { real, label, fp } of resolvedFiles) {
         if (await isBinaryBuffer(real)) {
           throw new Error(`File "${fp}" appears to be binary.`);
         }
         const text = await fs.readFile(real, 'utf8');
-        const label = rootReal ? path.relative(rootReal, real).replace(/\\/g, '/') : fp;
         loadedFiles.push({ label, text });
       }
 
@@ -762,7 +823,6 @@ export function createQaHandlers(deps) {
           return `File: ${label}\n---\n${trimmed}\n---`;
         });
 
-      const model = args.model || effectiveCodeModel;
       const schema = {
         type: 'object',
         properties: {
@@ -812,6 +872,14 @@ export function createQaHandlers(deps) {
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const resultObj = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
+
+      if (check.valid && !resultObj.parse_warning) {
+        if (extractCache.size >= MAX_EXTRACT_CACHE) {
+          const oldestKey = extractCache.keys().next().value;
+          extractCache.delete(oldestKey);
+        }
+        extractCache.set(cacheKey, resultObj);
+      }
 
       if (args.output_file) {
         await fs.mkdir(path.dirname(args.output_file), { recursive: true });
@@ -886,7 +954,7 @@ export function createQaHandlers(deps) {
 
       let llmReview;
       if (args.include_llm_review !== false) {
-        const model = args.model || effectiveCodeModel;
+        const model = args.model || (args.deep ? effectiveVerifyModel : effectiveCodeModel);
         const schema = {
           type: 'object',
           properties: {

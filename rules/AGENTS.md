@@ -1,8 +1,8 @@
 ---
-description: Protocolo OBLIGATORIO de delegación en 3 niveles (Nivel 1 Planificador -> Nivel 2 Ejecutor -> Nivel 3 Trabajador ollama-local / Gemma 4 E4B, v1.6.0). Prohibe usar run_command/read_file por inercia cuando el MCP ollama-local cubre la tarea.
+description: Protocolo OBLIGATORIO de delegación en 3 niveles (Nivel 1 Planificador -> Nivel 2 Ejecutor -> Nivel 3 Trabajador ollama-local / Gemma 4 E4B, v1.7.0). Prohibe usar run_command/read_file por inercia cuando el MCP ollama-local cubre la tarea.
 ---
 
-# Protocolo Obligatorio de 3 Niveles — `ollama-local` (v1.6.0)
+# Protocolo Obligatorio de 3 Niveles — `ollama-local` (v1.7.0)
 
 Cuando el servidor MCP `ollama-local` esté disponible, **es obligatorio** respetar esta jerarquía de delegación para minimizar tokens y contexto en la nube:
 
@@ -23,13 +23,17 @@ Cuando el servidor MCP `ollama-local` esté disponible, **es obligatorio** respe
 
 - `ollama_repo_map`: `{"root_dir": "<abs>", "subdir": "<rel?>", "summarize": false}`
 - `ollama_extract`: `{"question": "...", "files": ["<path>"], "root_dir": "<abs?>", "think": false}`
-- `ollama_agent`: `{"root_dir": "<abs>", "task": "...", "max_steps": 6}`
+- `ollama_agent`: `{"root_dir": "<abs>", "task": "...", "max_steps": 6}` (opcional `"role": "code"` para usar `OLLAMA_CODE_MODEL`)
 - `ollama_run_and_triage`: `{"cwd": "<abs>", "command": "./gradlew", "args": ["compileDebugKotlin"], "think": false}`
-- `ollama_review_changes`: `{"repo_path": "<abs>", "staged": false, "think": false}`
+- `ollama_review_changes`: `{"repo_path": "<abs>", "staged": false, "deep": false, "think": false}` (`"deep": true` usa `OLLAMA_VERIFY_MODEL` para auditoría profunda)
 - `ollama_summarize_log`: `{"input_file": "<abs>"}`
 - `ollama_i18n_translate`: `{"input_file": "<abs>", "target_language": "English", "existing_target_file": "<abs?>", "output_file": "<abs?>", "think": false}`
 - `ollama_sanitize`: `{"input_file": "<abs>", "output_file": "<abs?>"}`
 - `ollama_fs_batch` / `ollama_scaffold`: planificar primero con `dry_run: true` (requiere `OLLAMA_ALLOW_WRITE=true` para `dry_run: false`).
+- `ollama_semantic_search`: `{"root_dir": "<abs>", "query": "...", "subdir": "<rel?>", "top_k": 6}` (búsqueda vectorial local incremental con `OLLAMA_EMBED_MODEL`).
+- `ollama_visual_audit`: `{"image_paths": ["<abs>"], "focus": "...", "think": false}` (auditoría UI estructurada con `OLLAMA_VISION_MODEL`).
+- `ollama_generate_tests`: `{"source_file": "<abs>", "output_file": "<abs?>", "dry_run": true, "run_after": false}` (genera tests con `OLLAMA_CODE_MODEL`; `dry_run: false` requiere `OLLAMA_ALLOW_WRITE=true`).
+- `ollama_release_notes`: `{"repo_path": "<abs>", "from_ref": "<tag?>", "version": "<ver?>", "deep": false}` (changelog Markdown local desde `git log`/`diff --stat`).
 - `ollama_classify` / `ollama_batch_classify` / `ollama_generate` / `ollama_chat` / `ollama_embed`: triaje (`yes_no` / `score` / `label`), visión (`image_paths`), copy/mocks, auditoría local (`verify: true`) y vectores.
 
 ## 4. Cuándo NO delegar (exclusivo Nivel 1 y Nivel 2)
