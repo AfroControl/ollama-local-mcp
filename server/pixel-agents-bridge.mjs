@@ -178,13 +178,38 @@ function removeTranscriptAnchor(filePath) {
 }
 
 const MAX_ANCHOR_METADATA_READ_BYTES = 65536;
+const MAX_ANCHOR_FORCE_APPEND_BYTES = 32768;
 
-function ensureAnchorMetadata(filePath, teamName, agentName) {
+function readPersistedSessionIds() {
+  const ids = new Set();
+  let readAny = false;
+  for (const name of ['vscode-state.json', 'standalone-state.json']) {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(PIXEL_DIR, name), 'utf8'));
+      readAny = true;
+      if (Array.isArray(data?.agents)) {
+        for (const a of data.agents) {
+          if (typeof a?.sessionId === 'string' && a.sessionId) {
+            ids.add(a.sessionId);
+          }
+        }
+      }
+    } catch {
+      // Ignore missing or malformed state file.
+    }
+  }
+  return readAny ? ids : null;
+}
+
+function ensureAnchorMetadata(filePath, teamName, agentName, { forceAppend = false } = {}) {
   if (!filePath || !teamName || !agentName) return;
   try {
     if (fs.existsSync(filePath)) {
       const stat = fs.statSync(filePath);
-      if (stat.size <= MAX_ANCHOR_METADATA_READ_BYTES) {
+      if (forceAppend && stat.size > MAX_ANCHOR_FORCE_APPEND_BYTES) {
+        return;
+      }
+      if (!forceAppend && stat.size <= MAX_ANCHOR_METADATA_READ_BYTES) {
         const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
         for (let i = lines.length - 1; i >= 0; i--) {
           const line = lines[i].trim();
@@ -269,6 +294,8 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
 
   // serverKey -> Set<model>
   const registeredByServer = new Map();
+  // serverKey -> Set<model> confirmed persisted in Pixel Agents state (prevents respawning closed avatars)
+  const adoptedByServer = new Map();
   // model -> anchor .jsonl file path (keeps Pixel Agents stale watcher happy)
   const anchorFiles = new Map();
   // Installed model tags returned by /api/tags (for canonicalizing e.g. nomic-embed-text -> :latest)
@@ -287,7 +314,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     return name;
   }
 
-  async function ensureModelRegistered(servers, model) {
+  async function ensureModelRegistered(servers, model, { forceMetadata = false } = {}) {
     if (!servers.length || !model) return;
     const sessionId = modelToSessionId(model);
     const cwd = modelToVirtualCwd(model);
@@ -316,7 +343,12 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       session_id: sessionId,
     });
 
-    ensureAnchorMetadata(transcriptPath, `ollama-local:v2:${model}`, formatLocalAgentName(model));
+    ensureAnchorMetadata(
+      transcriptPath,
+      `ollama-local:v2:${model}`,
+      formatLocalAgentName(model),
+      { forceAppend: forceMetadata }
+    );
 
     for (const s of succeededTargets) {
       if (!registeredByServer.has(s.key)) registeredByServer.set(s.key, new Set());
@@ -333,6 +365,9 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       for (const k of Array.from(registeredByServer.keys())) {
         if (!liveKeys.has(k)) registeredByServer.delete(k);
       }
+      for (const k of Array.from(adoptedByServer.keys())) {
+        if (!liveKeys.has(k)) adoptedByServer.delete(k);
+      }
       if (servers.length === 0 || mode !== 'installed') return;
 
       let installed = [];
@@ -346,8 +381,28 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       const installedSet = new Set(installed);
       knownInstalledModels.clear();
       for (const m of installed) knownInstalledModels.add(m);
+
+      const persistedIds = readPersistedSessionIds();
+      if (persistedIds !== null) {
+        for (const s of servers) {
+          if (!registeredByServer.has(s.key)) registeredByServer.set(s.key, new Set());
+          if (!adoptedByServer.has(s.key)) adoptedByServer.set(s.key, new Set());
+          const reg = registeredByServer.get(s.key);
+          const adopted = adoptedByServer.get(s.key);
+          for (const model of installed) {
+            if (persistedIds.has(modelToSessionId(model))) {
+              adopted.add(model);
+              reg.add(model);
+            } else if (reg.has(model) && !adopted.has(model)) {
+              // Retry SessionStart+Stop until Pixel Agents panel opens and adopts it.
+              reg.delete(model);
+            }
+          }
+        }
+      }
+
       for (const model of installed) {
-        await ensureModelRegistered(servers, model);
+        await ensureModelRegistered(servers, model, { forceMetadata: true });
       }
 
       // Emit SessionEnd for any previously registered model that was removed from Ollama.
@@ -362,6 +417,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
               reason: 'model_removed',
             });
             reg.delete(model);
+            adoptedByServer.get(s.key)?.delete(model);
           }
         }
       }
@@ -391,7 +447,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       const model = canonicalizeModelName(rawModel);
 
       const sawNewServer = servers.some((s) => !registeredByServer.has(s.key));
-      await ensureModelRegistered(servers, model);
+      await ensureModelRegistered(servers, model, { forceMetadata: true });
       if (mode === 'installed' && sawNewServer) {
         void syncInstalledModels();
       }
@@ -399,7 +455,18 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       const sessionId = modelToSessionId(model);
       const toolUseId = `ollama-${Date.now()}-${++seq}`;
       const mapped = mapToolToHook(toolName, toolArgs);
-      const transcriptPath = anchorFiles.get(model);
+      const transcriptPath = anchorFiles.get(model) || ensureTranscriptAnchor(model, sessionId);
+      if (transcriptPath) anchorFiles.set(model, transcriptPath);
+      const cwd = modelToVirtualCwd(model);
+
+      // Always send SessionStart before PreToolUse (no-op when already seated; ensures adoption after restart).
+      await postHookEvent(servers, {
+        hook_event_name: 'SessionStart',
+        session_id: sessionId,
+        source: 'resume',
+        cwd,
+        ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+      });
 
       await postHookEvent(servers, {
         hook_event_name: 'PreToolUse',
@@ -407,7 +474,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
         tool_use_id: toolUseId,
         tool_name: mapped.tool_name,
         tool_input: mapped.tool_input,
-        cwd: modelToVirtualCwd(model),
+        cwd,
         ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
       });
 

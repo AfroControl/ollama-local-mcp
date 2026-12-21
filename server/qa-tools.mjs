@@ -528,6 +528,7 @@ export function createQaHandlers(deps) {
   const {
     DEFAULT_MODEL,
     CODE_MODEL,
+    DEFAULT_NUM_CTX,
     isBinaryBuffer,
     capToolOutput,
     trimLogDeterministically,
@@ -539,6 +540,8 @@ export function createQaHandlers(deps) {
     execFileAsync,
   } = deps;
   const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
+  const effectiveDefaultNumCtx =
+    Number.isInteger(DEFAULT_NUM_CTX) && DEFAULT_NUM_CTX >= 2048 ? DEFAULT_NUM_CTX : 16384;
 
   async function runWithContextRetry(buildBody, initialLimit, toolName) {
     try {
@@ -624,7 +627,7 @@ export function createQaHandlers(deps) {
         };
       }
 
-      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const model = args.model || effectiveCodeModel;
       const schema = {
@@ -641,7 +644,12 @@ export function createQaHandlers(deps) {
         additionalProperties: false,
       };
 
-      const options = buildOptions({ ...args, num_ctx: effectiveNumCtx, temperature: 0 });
+      const options = buildOptions({
+        ...args,
+        num_ctx: effectiveNumCtx,
+        temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
+        repeat_penalty: 1.1,
+      });
       const buildBody = (limit) => {
         const trimmedLog = trimLogDeterministically(combined, limit);
         const promptParts = [
@@ -704,7 +712,7 @@ export function createQaHandlers(deps) {
         1000,
         Math.min(60000, Number.isInteger(args.max_chars_per_file) ? args.max_chars_per_file : 24000)
       );
-      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
       const maxTotalChars = Math.max(8000, Math.min(48000, Math.floor(effectiveNumCtx * 1.35)));
       const effectivePerFile = Math.min(
         maxPerFile,
@@ -781,13 +789,16 @@ export function createQaHandlers(deps) {
       const options = buildOptions({
         ...args,
         num_ctx: effectiveNumCtx,
-        temperature: 0,
+        temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
+        repeat_penalty: 1.15,
+        ...(args.think === false && typeof args.max_tokens !== 'number' ? { max_tokens: 1024 } : {}),
       });
 
       const buildBody = (perFileLimit) => {
         const b = {
           model,
-          system: 'You are a surgical code and document extractor. Answer ONLY from the provided numbered files, cite exact line ranges (e.g. "L42-L55"), and never invent facts.',
+          system:
+            'You are a surgical code and document extractor. Answer ONLY from the provided numbered files, be concise and direct, cite exact line ranges (e.g. "L42-L55"), avoid repeating large code blocks, and never invent facts.',
           prompt: `Question: ${args.question}\n\n${buildBlocks(perFileLimit).join('\n\n')}`,
           format: schema,
           stream: false,
@@ -867,7 +878,7 @@ export function createQaHandlers(deps) {
       }
 
       const deterministicFindings = scanDiffDeterministically(rawDiff, 40);
-      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 28000;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const truncated = rawDiff.length > safeMaxChars;
@@ -900,7 +911,12 @@ export function createQaHandlers(deps) {
           additionalProperties: false,
         };
 
-        const options = buildOptions({ ...args, num_ctx: effectiveNumCtx, temperature: 0 });
+        const options = buildOptions({
+        ...args,
+        num_ctx: effectiveNumCtx,
+        temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
+        repeat_penalty: 1.1,
+      });
         const buildBody = (limit) => {
           const diffForModel = rawDiff.length > limit ? capToolOutput(rawDiff, limit) : rawDiff;
           const b = {

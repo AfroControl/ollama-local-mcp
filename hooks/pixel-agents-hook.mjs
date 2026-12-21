@@ -7,8 +7,9 @@
  * ~/.pixel-agents/servers/*.json (or legacy ~/.pixel-agents/server.json).
  *
  * Protojson safety contract:
- *   - ALWAYS writes strictly "{}\n" to stdout and exits 0.
- *   - NEVER emits {"decision":"allow"} on PreToolUse so normal permission prompts stay intact.
+ *   - ALWAYS writes 0 bytes to stdout and exits 0.
+ *   - Empty stdout means "no hook decision": neither Antigravity 2.0 nor Android Studio
+ *     antigravity-acp treats it as a deny/unset decision, and normal permission prompts stay intact.
  *   - Compatible with Node.js >= 18.19.1 (system /usr/bin/node friendly).
  */
 
@@ -156,8 +157,30 @@ function ensureAnchorFile(workspaceName, sessionId) {
 }
 
 const MAX_ANCHOR_METADATA_READ_BYTES = 65536;
+const MAX_ANCHOR_FORCE_APPEND_BYTES = 32768;
 const MAX_MODEL_LABEL_LENGTH = 36;
 const GENERIC_MODEL_NAMES = /^(auto|default|unknown)$/i;
+
+function readPersistedSessionIds() {
+  const ids = new Set();
+  let readAny = false;
+  for (const name of ['vscode-state.json', 'standalone-state.json']) {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(PIXEL_DIR, name), 'utf8'));
+      readAny = true;
+      if (Array.isArray(data?.agents)) {
+        for (const a of data.agents) {
+          if (typeof a?.sessionId === 'string' && a.sessionId) {
+            ids.add(a.sessionId);
+          }
+        }
+      }
+    } catch {
+      // Ignore missing or malformed state file.
+    }
+  }
+  return readAny ? ids : null;
+}
 
 function sanitizeModelLabel(value) {
   if (typeof value !== 'string') return '';
@@ -178,12 +201,15 @@ function resolveCloudModelLabel(data) {
   return 'Antigravity Cloud';
 }
 
-function ensureAnchorMetadata(filePath, teamName, agentName) {
+function ensureAnchorMetadata(filePath, teamName, agentName, { forceAppend = false } = {}) {
   if (!filePath || !teamName || !agentName) return;
   try {
     if (fs.existsSync(filePath)) {
       const stat = fs.statSync(filePath);
-      if (stat.size <= MAX_ANCHOR_METADATA_READ_BYTES) {
+      if (forceAppend && stat.size > MAX_ANCHOR_FORCE_APPEND_BYTES) {
+        return;
+      }
+      if (!forceAppend && stat.size <= MAX_ANCHOR_METADATA_READ_BYTES) {
         const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
         for (let i = lines.length - 1; i >= 0; i--) {
           const line = lines[i].trim();
@@ -308,18 +334,20 @@ async function main() {
       hook_event_name: 'Stop',
       session_id: sessionId,
     });
-    ensureAnchorMetadata(filePath, teamName, displayLabel);
+    ensureAnchorMetadata(filePath, teamName, displayLabel, { forceAppend: true });
   } else if (eventName === 'PreToolUse') {
     const { filePath, existed } = ensureAnchorFile(workspaceName, sessionId);
-    if (!existed) {
-      await postHookEvent(servers, {
-        hook_event_name: 'SessionStart',
-        session_id: sessionId,
-        source: 'resume',
-        cwd,
-        ...(filePath ? { transcript_path: filePath } : {}),
-      });
-    }
+    const persistedIds = readPersistedSessionIds();
+    const needsAdoption = persistedIds === null ? !existed : !persistedIds.has(sessionId);
+
+    // Always send SessionStart before PreToolUse (no-op when seated; ensures adoption after restart).
+    await postHookEvent(servers, {
+      hook_event_name: 'SessionStart',
+      session_id: sessionId,
+      source: 'resume',
+      cwd,
+      ...(filePath ? { transcript_path: filePath } : {}),
+    });
     const mapped = mapTool(data.toolCall);
     const toolUseId =
       typeof data.toolCall?.id === 'string' && data.toolCall.id
@@ -334,7 +362,7 @@ async function main() {
       cwd,
       ...(filePath ? { transcript_path: filePath } : {}),
     });
-    ensureAnchorMetadata(filePath, teamName, displayLabel);
+    ensureAnchorMetadata(filePath, teamName, displayLabel, { forceAppend: needsAdoption });
   } else if (eventName === 'PostToolUse') {
     const toolUseId =
       typeof data.toolCall?.id === 'string' && data.toolCall.id
@@ -358,6 +386,5 @@ main()
     // Fail open silently.
   })
   .finally(() => {
-    process.stdout.write('{}\n');
     process.exit(0);
   });

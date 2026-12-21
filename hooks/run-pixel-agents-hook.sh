@@ -1,9 +1,12 @@
 #!/bin/sh
 # Fail-open launcher for pixel-agents-hook.mjs (safe in Flatpak / nvm / fnm / volta / minimal PATH).
-# Always writes "{}\n" to stdout and exits 0 if Node.js is unavailable or fails,
-# so a PreToolUse observability hook can NEVER block tool execution.
+# Always writes 0 bytes to stdout and exits 0 if Node.js is unavailable or fails,
+# so a PreToolUse observability hook can NEVER block tool execution or bypass permissions.
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$0" in
+  */*) SCRIPT_DIR=$(CDPATH= cd -- "${0%/*}" 2>/dev/null && pwd) ;;
+  *) SCRIPT_DIR=$(pwd) ;;
+esac
 HOOK_SCRIPT="$SCRIPT_DIR/pixel-agents-hook.mjs"
 
 NODE_BIN=""
@@ -26,10 +29,7 @@ else
 fi
 
 if [ -n "$NODE_BIN" ] && [ -f "$HOOK_SCRIPT" ]; then
-  if "$NODE_BIN" "$HOOK_SCRIPT" 2>/dev/null; then
-    exit 0
-  fi
+  "$NODE_BIN" "$HOOK_SCRIPT" >/dev/null 2>&1 || true
 fi
 
-printf '{}\n'
 exit 0

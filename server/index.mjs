@@ -37,6 +37,11 @@ const CODE_MODEL = process.env.OLLAMA_CODE_MODEL || DEFAULT_MODEL;
 const VISION_MODEL = process.env.OLLAMA_VISION_MODEL || DEFAULT_MODEL;
 const VERIFY_MODEL = process.env.OLLAMA_VERIFY_MODEL || '';
 const DEFAULT_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || undefined;
+const parsedDefaultNumCtx = Number.parseInt(process.env.OLLAMA_DEFAULT_NUM_CTX || '', 10);
+const DEFAULT_NUM_CTX =
+  Number.isInteger(parsedDefaultNumCtx) && parsedDefaultNumCtx >= 2048
+    ? Math.min(131072, parsedDefaultNumCtx)
+    : 16384;
 
 const CODE_TOOLS = new Set([
   'ollama_run_and_triage',
@@ -724,6 +729,7 @@ function buildOptions(args) {
   if (typeof args.temperature === 'number') opts.temperature = args.temperature;
   if (typeof args.max_tokens === 'number') opts.num_predict = args.max_tokens;
   if (typeof args.num_ctx === 'number') opts.num_ctx = args.num_ctx;
+  if (typeof args.repeat_penalty === 'number') opts.repeat_penalty = args.repeat_penalty;
   return Object.keys(opts).length > 0 ? opts : undefined;
 }
 
@@ -1551,6 +1557,7 @@ async function handleToolCall(name, args = {}) {
                 version: versionData.version || 'unknown',
                 defaultModel: DEFAULT_MODEL,
                 defaultModelInstalled: hasDefault,
+                defaultNumCtx: DEFAULT_NUM_CTX,
                 roleModels: {
                   default: DEFAULT_MODEL,
                   code: CODE_MODEL,
@@ -1828,7 +1835,7 @@ async function handleToolCall(name, args = {}) {
         throw new Error('Provide non-empty "text" or "input_file".');
       }
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 40000;
-      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : DEFAULT_NUM_CTX;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const model = args.model || CODE_MODEL;
 
@@ -1950,7 +1957,7 @@ async function handleToolCall(name, args = {}) {
       }
 
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 32000;
-      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : DEFAULT_NUM_CTX;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const truncated = rawDiff.length > safeMaxChars;
       const statTrimmed = capToolOutput(rawStat.trim(), 2000);
@@ -2196,7 +2203,7 @@ async function handleToolCall(name, args = {}) {
       const model = args.model || DEFAULT_MODEL;
       const options = buildOptions({
         ...args,
-        num_ctx: typeof args.num_ctx === 'number' ? args.num_ctx : 16384,
+        num_ctx: typeof args.num_ctx === 'number' ? args.num_ctx : DEFAULT_NUM_CTX,
         temperature: 0.2,
       });
 
@@ -2337,6 +2344,7 @@ const butlerHandlers = createButlerHandlers({
 const qaHandlers = createQaHandlers({
   DEFAULT_MODEL,
   CODE_MODEL,
+  DEFAULT_NUM_CTX,
   isBinaryBuffer,
   capToolOutput,
   trimLogDeterministically,
@@ -2418,6 +2426,30 @@ rl.on('line', async (line) => {
       let result;
       let ok = true;
       let errorMsg;
+      const rawProgressToken = params?._meta?.progressToken;
+      const progressToken =
+        typeof rawProgressToken === 'string' || typeof rawProgressToken === 'number'
+          ? rawProgressToken
+          : null;
+      let progressStep = 0;
+      let progressTimer = null;
+      if (progressToken !== null) {
+        progressTimer = setInterval(() => {
+          progressStep += 1;
+          const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+          send({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: {
+              progressToken,
+              progress: progressStep,
+              message: `${toolName} running locally (${elapsedSec}s)...`,
+            },
+          });
+        }, 10000);
+        progressTimer.unref();
+      }
+
       const pixelHandle = await pixelBridge.onToolStart(toolName, toolArgs);
 
       try {
@@ -2433,6 +2465,11 @@ rl.on('line', async (line) => {
           isError: true,
           content: [{ type: 'text', text: errorMsg }],
         };
+      } finally {
+        if (progressTimer) {
+          clearInterval(progressTimer);
+          progressTimer = null;
+        }
       }
 
       await pixelBridge.onToolEnd(pixelHandle, ok);
