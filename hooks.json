@@ -4,7 +4,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./hooks/pixel-agents-hook.mjs",
+        "command": "sh ./hooks/run-pixel-agents-hook.sh",
         "timeout": 5
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/pixel-agents-hook.mjs",
+            "command": "sh ./hooks/run-pixel-agents-hook.sh",
             "timeout": 5
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/pixel-agents-hook.mjs",
+            "command": "sh ./hooks/run-pixel-agents-hook.sh",
             "timeout": 5
           }
         ]
@@ -35,7 +35,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/pixel-agents-hook.mjs",
+        "command": "sh ./hooks/run-pixel-agents-hook.sh",
         "timeout": 5
       }
     ]

@@ -23,6 +23,7 @@ const LEGACY_SERVER_JSON = path.join(PIXEL_DIR, 'server.json');
 const CLOUD_ANCHOR_ROOT = path.join(PIXEL_DIR, 'ollama-anchors', 'cloud');
 const HOOK_PATH = '/api/hooks/claude';
 const REQUEST_TIMEOUT_MS = 800;
+const IN_FLATPAK = fs.existsSync('/.flatpak-info');
 
 const EDIT_TOOLS = new Set([
   'edit_file',
@@ -39,6 +40,7 @@ const SEARCH_TOOLS = new Set([
 
 function isProcessAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (IN_FLATPAK) return true;
   try {
     process.kill(pid, 0);
     return true;

@@ -22,6 +22,7 @@ const LEGACY_SERVER_JSON = path.join(PIXEL_DIR, 'server.json');
 const SESSION_ANCHOR_DIR = path.join(PIXEL_DIR, 'ollama-anchors', 'local');
 const HOOK_PATH = '/api/hooks/claude';
 const REQUEST_TIMEOUT_MS = 1500;
+const IN_FLATPAK = fs.existsSync('/.flatpak-info');
 
 const WRITE_TOOLS = new Set([
   'ollama_scaffold',
@@ -34,6 +35,7 @@ const WRITE_TOOLS = new Set([
 
 function isProcessAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (IN_FLATPAK) return true;
   try {
     process.kill(pid, 0);
     return true;
@@ -299,21 +301,24 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     const transcriptPath = ensureTranscriptAnchor(model, sessionId);
     if (transcriptPath) anchorFiles.set(model, transcriptPath);
 
-    await postHookEvent(targets, {
+    const results = await postHookEvent(targets, {
       hook_event_name: 'SessionStart',
       session_id: sessionId,
       source: 'resume',
       cwd,
       ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
     });
-    await postHookEvent(targets, {
+    const succeededTargets = targets.filter((_, idx) => results[idx] === true);
+    if (succeededTargets.length === 0) return;
+
+    await postHookEvent(succeededTargets, {
       hook_event_name: 'Stop',
       session_id: sessionId,
     });
 
     ensureAnchorMetadata(transcriptPath, `ollama-local:v2:${model}`, formatLocalAgentName(model));
 
-    for (const s of targets) {
+    for (const s of succeededTargets) {
       if (!registeredByServer.has(s.key)) registeredByServer.set(s.key, new Set());
       registeredByServer.get(s.key).add(model);
     }
