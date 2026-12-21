@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency setup & doctor CLI for ollama-local-mcp (v1.6.0).
+ * Zero-dependency setup & doctor CLI for ollama-local-mcp (v1.7.0).
  *
  * Detects OS, RAM, GPU/VRAM, exact Node.js binary path (nvm/fnm/Flatpak friendly),
  * checks local/remote Ollama reachability, recommends a hardware-appropriate model,
@@ -100,6 +100,33 @@ function recommendProfile(ramGb, gpu) {
   };
 }
 
+function detectInstalledRoles(installedModels, fallbackModel) {
+  const list = Array.isArray(installedModels) ? installedModels : [];
+  const codeCandidates = list.filter((m) => /coder|codestral|starcoder|codellama/i.test(m));
+  const fastCode = codeCandidates.find((m) => /(?:3b|7b|8b)/i.test(m));
+  const code = fastCode || codeCandidates[0] || null;
+  const vision =
+    list.find((m) => /gemma4|vision|llava|vl:|minicpm-v|pixtral/i.test(m)) || null;
+  const verify =
+    list.find(
+      (m) =>
+        /(?:14b|16b|22b|24b|26b|27b|32b|70b)/i.test(m) &&
+        m !== code &&
+        m !== fallbackModel
+    ) || null;
+  const embed =
+    list.find((m) => /embed|bge-|e5-|snowflake-arctic-embed/i.test(m)) || null;
+
+  return {
+    default: fallbackModel,
+    code,
+    vision,
+    verify,
+    embed: embed || 'nomic-embed-text',
+    embed_installed: Boolean(embed),
+  };
+}
+
 async function checkOllama(host) {
   const base = host.replace(/\/+$/, '');
   try {
@@ -190,20 +217,40 @@ async function main() {
       : null;
 
   const ollama = await checkOllama(opts.host);
+  const detectedRoles = ollama.reachable
+    ? detectInstalledRoles(ollama.installed_models, selectedModel)
+    : null;
   const hasModel =
     ollama.reachable &&
     ollama.installed_models.some((m) => m === selectedModel || m.startsWith(`${selectedModel}:`));
-  const hasEmbed =
-    ollama.reachable &&
-    ollama.installed_models.some((m) => m === 'nomic-embed-text' || m.startsWith('nomic-embed-text:'));
+  const hasEmbed = detectedRoles ? detectedRoles.embed_installed : false;
+  const embedTarget = detectedRoles ? detectedRoles.embed : 'nomic-embed-text';
 
   const env = {
     OLLAMA_HOST: opts.host.replace(/\/+$/, ''),
     OLLAMA_DEFAULT_MODEL: selectedModel,
-    OLLAMA_EMBED_MODEL: 'nomic-embed-text',
+    OLLAMA_EMBED_MODEL: embedTarget,
     OLLAMA_ALLOW_WRITE: opts.allowWrite ? 'true' : 'false',
     OLLAMA_ALLOW_RUN: opts.allowRun ? 'true' : 'false',
   };
+  if (detectedRoles) {
+    if (detectedRoles.code && (detectedRoles.code !== selectedModel || detectedRoles.vision)) {
+      env.OLLAMA_CODE_MODEL = detectedRoles.code;
+    }
+    if (detectedRoles.vision && detectedRoles.vision !== selectedModel) {
+      env.OLLAMA_VISION_MODEL = detectedRoles.vision;
+    }
+    if (detectedRoles.vision && detectedRoles.code && !env.OLLAMA_VISION_MODEL) {
+      env.OLLAMA_VISION_MODEL = detectedRoles.vision;
+    }
+    if (detectedRoles.verify) {
+      env.OLLAMA_VERIFY_MODEL = detectedRoles.verify;
+    }
+  }
+  if (vramTuningTip) {
+    env.OLLAMA_DEFAULT_NUM_CTX = '8192';
+    env.OLLAMA_KEEP_ALIVE = '30m';
+  }
   if (opts.groups) env.OLLAMA_TOOL_GROUPS = opts.groups;
 
   const mcpConfig = {
@@ -235,6 +282,7 @@ async function main() {
     },
     recommendation,
     selected_model: selectedModel,
+    detected_roles: detectedRoles,
     vram_tuning_tip: vramTuningTip,
     ollama,
     pull_commands: pullCommands,
@@ -248,7 +296,7 @@ async function main() {
     return;
   }
 
-  console.log('ollama-local-mcp Setup & Doctor (v1.6.0)');
+  console.log('ollama-local-mcp Setup & Doctor (v1.7.0)');
   console.log('----------------------------------------');
   console.log(`Node.js:  ${nodeVersion} (${nodeMajor >= 18 ? 'OK' : 'UPGRADE TO >=18!'}) — ${nodePath}`);
   if (usesVersionManager) {
@@ -260,7 +308,16 @@ async function main() {
   console.log(`Ollama:   ${ollama.reachable ? `running v${ollama.version} at ${ollama.host}` : `UNREACHABLE at ${ollama.host} (${ollama.error})`}`);
   if (ollama.reachable) {
     console.log(`Models:   ${ollama.installed_models.length ? ollama.installed_models.join(', ') : '(none)'}`);
-    console.log(`Target:   ${selectedModel} (${hasModel ? 'installed' : 'NOT installed'}) | nomic-embed-text (${hasEmbed ? 'installed' : 'optional, not installed'})`);
+    console.log(`Target:   ${selectedModel} (${hasModel ? 'installed' : 'NOT installed'}) | ${embedTarget} (${hasEmbed ? 'installed' : 'optional, not installed'})`);
+    if (detectedRoles) {
+      const roleSummary = [
+        `code=${detectedRoles.code || selectedModel}`,
+        `vision=${detectedRoles.vision || selectedModel}`,
+        `verify=${detectedRoles.verify || selectedModel}`,
+        `embed=${detectedRoles.embed}`,
+      ].join(', ');
+      console.log(`Roles:    ${roleSummary} (optional overrides; 1 model works out of the box)`);
+    }
   }
   if (pullCommands.length > 0) {
     console.log('\nSuggested pull commands:');

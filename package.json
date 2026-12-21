@@ -1,7 +1,7 @@
 {
   "name": "ollama-local-mcp",
-  "version": "1.6.0",
-  "description": "Zero-dependency local Ollama MCP server (local AI butler for cloud coding agents) with 20 tools across 5 configurable groups, read-only local agent, repo map, surgical extract, guarded fs batch/scaffold, i18n translation, secret sanitization, allowlisted run-and-triage, pre-commit review, setup/doctor CLI, and per-call JSONL telemetry.",
+  "version": "1.7.0",
+  "description": "Zero-dependency local Ollama MCP server (local AI butler for cloud coding agents) with 24 tools across 5 configurable groups, role-based model routing, incremental semantic search, UI visual audit, unit test generation, release notes, read-only local agent, repo map/extract caches, guarded fs batch/scaffold, i18n translation, secret sanitization, allowlisted run-and-triage, deep pre-commit review, Pixel Agents bridge, setup/doctor CLI, and per-call JSONL telemetry.",
   "type": "module",
   "license": "MIT",
   "engines": {

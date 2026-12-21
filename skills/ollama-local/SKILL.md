@@ -5,9 +5,9 @@ description: Use the local Ollama MCP server (defaulting to Gemma 4 E4B / gemma4
 
 # Ollama Local (Gemma 4 E4B)
 
-This skill pairs with the `ollama-local` MCP server (v1.6.0) to run inference against a local Ollama instance (`http://localhost:11434`), defaulting to `gemma4:e4b`.
+This skill pairs with the `ollama-local` MCP server (v1.7.0) to run inference against a local Ollama instance (`http://localhost:11434`), defaulting to `gemma4:e4b` with optional role-based routing (`OLLAMA_CODE_MODEL`, `OLLAMA_VISION_MODEL`, `OLLAMA_VERIFY_MODEL`, `OLLAMA_EMBED_MODEL`).
 
-## Available MCP Tools (20, filterable via `OLLAMA_TOOL_GROUPS`)
+## Available MCP Tools (24, filterable via `OLLAMA_TOOL_GROUPS`)
 
 - `ollama_status` — Verify Ollama daemon reachability, version, whether `gemma4:e4b` is installed, and currently loaded models in memory/VRAM (`loadedModels`).
 - `ollama_list_models` — List all locally installed models with parameter size and quantization details.
@@ -20,15 +20,19 @@ This skill pairs with the `ollama-local` MCP server (v1.6.0) to run inference ag
 - `ollama_unload` — Unload a specific `model` (or all loaded models if omitted) from RAM/VRAM (`keep_alive: 0`).
 - `ollama_stats` — Read (or `reset: true`) cumulative local token usage and call counts recorded in `stats.json`, plus `today`'s UTC summary and optional `recent` entries (`0..100`) from the chronological `activity.jsonl` log (or `clear_log: true` to empty the log).
 - `ollama_embed` — Generate local vector embeddings via `/api/embed` (`input`: string or string[], optional `model` defaulting to `nomic-embed-text`, `num_ctx`, `keep_alive`, `output_file`, `include_vectors`).
-- `ollama_agent` — Safe, read-only multi-step local tool-calling agent confined to `root_dir` (`task`, `root_dir`, optional `max_steps` default `6` clamped `1..12`, `output_file`, `include_trace`, `model`, `think`, `num_ctx` default `16384`, `keep_alive`). Internal tools: `list_files`, `read_file`, `search_text`, `git_status`, `git_diff`.
-- `ollama_repo_map` — Compact deterministic code map (files, line counts, classes/functions/exports, optional imports) inside `root_dir` at 0 LLM tokens, with optional local summary (`summarize: true`) and `output_file`.
+- `ollama_agent` — Safe, read-only multi-step local tool-calling agent confined to `root_dir` (`task`, `root_dir`, optional `role`: `"general"` | `"code"`, `max_steps` default `6` clamped `1..12`, `output_file`, `include_trace`, `model`, `think`, `num_ctx`, `keep_alive`). Internal tools: `list_files`, `read_file`, `search_text`, `git_status`, `git_diff`. Includes raw-JSON / `<tool_call>` fallback parsing.
+- `ollama_repo_map` — Compact deterministic code map (files, line counts, classes/functions/exports, optional imports) inside `root_dir` at 0 LLM tokens, with per-file `(path, mtime, size)` symbol cache and optional local summary (`summarize: true`).
 - `ollama_fs_batch` — Safe batch `mkdir`/`move`/`copy` confined to `root_dir` (`dry_run: true` by default, no deletes, no overwrites unless `overwrite: true`, optional `use_git_mv`, and 0-token `check_references` for moved files). Applying changes (`dry_run: false`) requires `OLLAMA_ALLOW_WRITE=true`.
 - `ollama_scaffold` — Create directories and static or locally generated boilerplate files inside `root_dir` (`dry_run: true` by default, optional `context_files` and `instructions`). Applying changes (`dry_run: false`) requires `OLLAMA_ALLOW_WRITE=true`.
 - `ollama_i18n_translate` — Batch translate Android `strings.xml` or JSON locale files locally, preserving `translatable="false"` and keys from `existing_target_file`, and deterministically validating placeholders (`%1$s`, `%d`, `{name}`, `{{var}}`).
 - `ollama_sanitize` — Deterministic secret/PII redaction (`emails`, `home_paths`, `api_keys`, `jwt`, `private_keys`, `ips`, `phones`, plus `custom_terms`) at 0 LLM tokens, with optional local `use_llm_audit: true` pass on already-redacted text.
 - `ollama_run_and_triage` — Allowlisted build/test/lint runner via `execFile` (no shell). Returns compact status at 0 LLM tokens on pass; auto-triages log locally into JSON on failure. Requires `OLLAMA_ALLOW_RUN=true`.
-- `ollama_extract` — Surgical Q&A and line-cited excerpt extraction over 1..10 large local files without bloating cloud context.
-- `ollama_review_changes` — Pre-commit / pre-PR git diff audit combining 0-token deterministic checks (debug prints, TODO/FIXME, potential secrets/home paths) with optional local LLM risk review.
+- `ollama_extract` — Surgical Q&A and line-cited excerpt extraction over 1..10 large local files without bloating cloud context, with in-memory LRU caching (`bypass_cache: true` to force refresh).
+- `ollama_review_changes` — Pre-commit / pre-PR git diff audit combining 0-token deterministic checks (debug prints, TODO/FIXME, potential secrets/home paths) with optional local LLM risk review (`deep: true` uses `OLLAMA_VERIFY_MODEL`).
+- `ollama_semantic_search` — Incremental local vector search (`OLLAMA_EMBED_MODEL`, e.g. `nomic-embed-text`) storing indexes outside git repos (`~/.cache/ollama-local-mcp/indexes/` or `OLLAMA_INDEX_DIR`), returning top-K `file:Lstart-Lend` snippets.
+- `ollama_visual_audit` — Structured local UI/screenshot audit (`overall_score`, `summary`, `strengths`, severity-ranked `issues`) using `OLLAMA_VISION_MODEL`.
+- `ollama_generate_tests` — Local unit test generator (`dry_run: true` by default; `dry_run: false` writes `output_file` with `OLLAMA_ALLOW_WRITE=true`; `run_after: true` executes tests via `ollama_run_and_triage` with up to 2 local fix attempts).
+- `ollama_release_notes` — Keep-a-Changelog Markdown release notes generated locally from `git log` / `git diff --stat` (`deep: true` uses `OLLAMA_VERIFY_MODEL`).
 
 ## Workflow & Low-Token Best Practices
 
