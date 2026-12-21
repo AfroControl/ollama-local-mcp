@@ -1,0 +1,58 @@
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:kspDebugKotlin UP-TO-DATE
+> Task :app:compileDebugKotlin
+INFO [kotlin] Starting incremental compilation session
+INFO [kotlin] Analyzing module :app (debug)
+INFO [kotlin] Compiling file core/data/network/ApiClientImpl.kt
+INFO [kotlin] Compiling file core/data/network/RequestBuilder.kt
+INFO [kotlin] Compiling file core/data/service/SyncServiceImpl.kt
+INFO [kotlin] Compiling file core/domain/model/TaskItem.kt
+INFO [kotlin] Compiling file core/domain/repository/TaskRepository.kt
+INFO [kotlin] Compiling file features/tasks/data/TaskRepositoryImpl.kt
+INFO [kotlin] Compiling file features/tasks/presentation/TasksScreen.kt
+INFO [kotlin] Compiling file features/tasks/presentation/TasksUiState.kt
+INFO [kotlin] Compiling file features/tasks/presentation/TasksViewModel.kt
+INFO [kotlin] Checking synthetic accessors for Compose metrics
+INFO [kotlin] Running IR lowering pass 01
+INFO [kotlin] Running IR lowering pass 02
+INFO [kotlin] Running IR lowering pass 03
+INFO [kotlin] Resolving references in com.example.demo.features.tasks
+e: file:///app/src/main/java/com/example/demo/features/tasks/presentation/TasksViewModel.kt:84:21 Unresolved reference: syncPendingTasks
+INFO [kotlin] Flushing compiler caches
+INFO [kotlin] Incremental compilation finished with 1 error(s)
+> Task :app:compileDebugKotlin FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See the log for more details.
+
+* Try:
+> Run with --stacktrace option to get the full stack trace.
+> Run with --info or --debug option to get more info.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this property, save memory and check the command resolution.
+
+BUILD FAILED in 6s
+19 actionable tasks: 1 executed, 18 up-to-date

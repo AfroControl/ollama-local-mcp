@@ -1,0 +1,12 @@
+{
+  "name": "ollama-local",
+  "displayName": "Ollama Local (Gemma 4 E4B)",
+  "description": "Local Ollama integration defaulting to Gemma 4 E4B (gemma4:e4b) at http://localhost:11434 — text/multimodal chat & generation, compact classification, batch triage, log & git diff summarization, VRAM management, local token stats, embeddings, and a safe read-only multi-step local tool-calling agent (ollama_agent).",
+  "version": "1.4.0",
+  "suggestedPrompts": [
+    "Check my local Ollama server status, installed models, and loaded VRAM",
+    "Run ollama_agent to audit this folder for TODOs and summarize git changes locally",
+    "Summarize the git diff and draft a Conventional Commit message locally",
+    "Show my local Ollama token usage stats or unload models from VRAM"
+  ]
+}
