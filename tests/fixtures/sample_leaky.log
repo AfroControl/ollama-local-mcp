@@ -1,0 +1,7 @@
+INFO [startup] Listening on http://127.0.0.1:8080 (debug mode)
+INFO [config] Workspace loaded from /home/alice/secret/app/config.json
+WARN [auth] Contact dev@example-corp.local for access to 192.168.10.42
+ERROR [auth] Invalid key AIzaSyFAKEKEY1234567890abcdef1234567890123
+DEBUG [auth] Token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+INFO [support] Fallback phone +1 555-234-5678
+INFO [tenant] Internal project codename: ProjectZephyr

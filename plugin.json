@@ -1,12 +1,16 @@
 {
   "name": "ollama-local",
   "displayName": "Ollama Local (Gemma 4 E4B)",
-  "description": "Local Ollama integration defaulting to Gemma 4 E4B (gemma4:e4b) at http://localhost:11434 — text/multimodal chat & generation, compact classification, batch triage, log & git diff summarization, VRAM management, local token stats, embeddings, and a safe read-only multi-step local tool-calling agent (ollama_agent).",
-  "version": "1.4.0",
+  "description": "Local Ollama integration (20 MCP tools, 5 configurable groups) defaulting to Gemma 4 E4B (gemma4:e4b) at http://localhost:11434 — text/multimodal chat & generation, compact classification, batch triage, log & git diff summarization, repo map, surgical extraction, guarded fs batch/scaffold, i18n translation, secret/PII sanitization, allowlisted run-and-triage, pre-commit review, VRAM management, local token stats & activity.jsonl, embeddings, and a safe read-only multi-step local tool-calling agent (ollama_agent).",
+  "version": "1.6.0",
   "suggestedPrompts": [
     "Check my local Ollama server status, installed models, and loaded VRAM",
+    "Generate a compact ollama_repo_map of this folder to save cloud context",
+    "Extract the exact lines responsible for auth retries with ollama_extract",
+    "Audit my git changes locally with ollama_review_changes before committing",
     "Run ollama_agent to audit this folder for TODOs and summarize git changes locally",
-    "Summarize the git diff and draft a Conventional Commit message locally",
+    "Sanitize secrets and personal paths from a log file locally with ollama_sanitize",
+    "Translate an Android strings.xml file locally with ollama_i18n_translate",
     "Show my local Ollama token usage stats or unload models from VRAM"
   ]
 }

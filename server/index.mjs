@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency stdio MCP server for local Ollama (defaulting to gemma4:e4b).
- * Features (v1.4.0):
+ * Features (v1.6.0):
  *  - Low-token file I/O (input_file / output_file)
  *  - Local self/cross-model verification (verify / verify_model)
  *  - Deterministic JSON validation (validate_json / format)
@@ -13,6 +13,8 @@
  *  - Local token-usage tracking (ollama_stats) & per-call JSONL log (activity.jsonl)
  *  - Local embeddings (ollama_embed)
  *  - Read-only multi-step local tool-calling agent (ollama_agent)
+ *  - Repo mapping, guarded fs batch/scaffold, i18n translation & sanitization (butler-tools.mjs)
+ *  - Allowlisted run-and-triage, surgical extraction, pre-commit review & tool groups (qa-tools.mjs)
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -22,6 +24,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { BUTLER_TOOLS, createButlerHandlers, summarizeButlerInput } from './butler-tools.mjs';
+import { QA_TOOLS, createQaHandlers, summarizeQaInput } from './qa-tools.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,10 +44,10 @@ const callContext = new AsyncLocalStorage();
 
 const SERVER_INFO = {
   name: 'ollama-local',
-  version: '1.4.0',
+  version: '1.6.0',
 };
 
-const TOOLS = [
+const ALL_TOOLS = [
   {
     name: 'ollama_status',
     description:
@@ -594,7 +598,48 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  ...BUTLER_TOOLS,
+  ...QA_TOOLS,
 ];
+
+const TOOL_GROUPS = {
+  core: [
+    'ollama_status',
+    'ollama_list_models',
+    'ollama_generate',
+    'ollama_chat',
+    'ollama_classify',
+    'ollama_batch_classify',
+    'ollama_summarize_log',
+    'ollama_git_diff',
+    'ollama_unload',
+    'ollama_stats',
+    'ollama_embed',
+  ],
+  agent: ['ollama_agent', 'ollama_repo_map', 'ollama_extract'],
+  fs: ['ollama_fs_batch', 'ollama_scaffold'],
+  i18n: ['ollama_i18n_translate'],
+  qa: ['ollama_sanitize', 'ollama_run_and_triage', 'ollama_review_changes'],
+};
+
+const ALL_TOOL_NAMES = new Set(ALL_TOOLS.map((t) => t.name));
+
+function resolveEnabledGroups() {
+  const raw = (process.env.OLLAMA_TOOL_GROUPS || '').trim().toLowerCase();
+  if (!raw || raw === 'all') {
+    return Object.keys(TOOL_GROUPS);
+  }
+  const requested = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const valid = requested.filter((g) => Object.prototype.hasOwnProperty.call(TOOL_GROUPS, g));
+  return valid.length > 0 ? Array.from(new Set(valid)) : Object.keys(TOOL_GROUPS);
+}
+
+const ENABLED_GROUPS = resolveEnabledGroups();
+const ENABLED_TOOL_NAMES = new Set();
+for (const g of ENABLED_GROUPS) {
+  for (const name of TOOL_GROUPS[g]) ENABLED_TOOL_NAMES.add(name);
+}
+const TOOLS = ALL_TOOLS.filter((t) => ENABLED_TOOL_NAMES.has(t.name));
 
 async function ollamaFetch(urlPath, options = {}) {
   const url = `${OLLAMA_HOST}${urlPath}`;
@@ -849,7 +894,7 @@ function summarizeToolInput(toolName, args = {}) {
         clear_log: args.clear_log ? true : undefined,
       });
     default:
-      return undefined;
+      return summarizeButlerInput(toolName, args) || summarizeQaInput(toolName, args);
   }
 }
 
@@ -1417,6 +1462,11 @@ async function classifySingle(args, toolName = 'ollama_classify') {
 }
 
 async function handleToolCall(name, args = {}) {
+  if (ALL_TOOL_NAMES.has(name) && !ENABLED_TOOL_NAMES.has(name)) {
+    throw new Error(
+      `Tool "${name}" is disabled by OLLAMA_TOOL_GROUPS. Enabled groups: ${ENABLED_GROUPS.join(', ')}`
+    );
+  }
   switch (name) {
     case 'ollama_status': {
       const [versionData, tagsData, psData] = await Promise.all([
@@ -1446,6 +1496,8 @@ async function handleToolCall(name, args = {}) {
                 defaultModelInstalled: hasDefault,
                 installedModels: models,
                 loadedModels,
+                enabledToolGroups: ENABLED_GROUPS,
+                enabledToolsCount: TOOLS.length,
               },
               null,
               2
@@ -2177,10 +2229,44 @@ async function handleToolCall(name, args = {}) {
       };
     }
 
-    default:
+    default: {
+      if (Object.prototype.hasOwnProperty.call(butlerHandlers, name)) {
+        return await butlerHandlers[name](args);
+      }
+      if (Object.prototype.hasOwnProperty.call(qaHandlers, name)) {
+        return await qaHandlers[name](args);
+      }
       throw new Error(`Unknown tool: ${name}`);
+    }
   }
 }
+
+const butlerHandlers = createButlerHandlers({
+  DEFAULT_MODEL,
+  AGENT_IGNORED_DIRS,
+  isBinaryBuffer,
+  capToolOutput,
+  runGenerateRaw,
+  buildOptions,
+  applyCommonTopLevel,
+  stripMarkdownCodeFences,
+  validateJsonString,
+  resolveInputText,
+  execFileAsync,
+});
+
+const qaHandlers = createQaHandlers({
+  DEFAULT_MODEL,
+  isBinaryBuffer,
+  capToolOutput,
+  trimLogDeterministically,
+  runGenerateRaw,
+  buildOptions,
+  applyCommonTopLevel,
+  stripMarkdownCodeFences,
+  validateJsonString,
+  execFileAsync,
+});
 
 function send(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`);

@@ -1,7 +1,7 @@
 {
   "name": "ollama-local-mcp",
-  "version": "1.4.0",
-  "description": "Zero-dependency local Ollama MCP server (local AI butler for cloud coding agents) with 12 tools, read-only local agent, vision, batch triage, log/diff summarization, and per-call JSONL telemetry.",
+  "version": "1.6.0",
+  "description": "Zero-dependency local Ollama MCP server (local AI butler for cloud coding agents) with 20 tools across 5 configurable groups, read-only local agent, repo map, surgical extract, guarded fs batch/scaffold, i18n translation, secret sanitization, allowlisted run-and-triage, pre-commit review, setup/doctor CLI, and per-call JSONL telemetry.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -9,10 +9,13 @@
   },
   "bin": {
     "ollama-local-mcp": "./server/index.mjs",
+    "ollama-local-setup": "./cli/setup.mjs",
     "ollama-activity-report": "./scripts/activity-report.mjs"
   },
   "scripts": {
     "start": "node server/index.mjs",
+    "setup": "node cli/setup.mjs",
+    "doctor": "node cli/setup.mjs",
     "report": "node scripts/activity-report.mjs",
     "report:today": "node scripts/activity-report.mjs --today",
     "report:follow": "node scripts/activity-report.mjs --follow"
