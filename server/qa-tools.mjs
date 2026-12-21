@@ -538,6 +538,18 @@ export function createQaHandlers(deps) {
     execFileAsync,
   } = deps;
 
+  async function runWithContextRetry(buildBody, initialLimit, toolName) {
+    try {
+      return await runGenerateRaw(buildBody(initialLimit), toolName);
+    } catch (err) {
+      if (/context length/i.test(err?.message || '')) {
+        const shrunk = Math.max(1200, Math.floor(initialLimit * 0.5));
+        return await runGenerateRaw(buildBody(shrunk), toolName);
+      }
+      throw err;
+    }
+  }
+
   return {
     async ollama_run_and_triage(args = {}) {
       if (typeof args.cwd !== 'string' || !args.cwd.trim()) {
@@ -610,7 +622,8 @@ export function createQaHandlers(deps) {
         };
       }
 
-      const trimmedLog = trimLogDeterministically(combined, maxChars);
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const model = args.model || DEFAULT_MODEL;
       const schema = {
         type: 'object',
@@ -626,25 +639,28 @@ export function createQaHandlers(deps) {
         additionalProperties: false,
       };
 
-      const promptParts = [
-        `Analyze this failed command output (${args.command} ${cmdArgs.join(' ')}, exit code ${exitCode}${timedOut ? ', TIMED OUT' : ''}) and return a concise structured JSON error report.`,
-        args.focus ? `Focus especially on: ${args.focus}` : '',
-        'Extract exact file:line locations if present.',
-        `Output:\n---\n${trimmedLog}\n---`,
-      ].filter(Boolean);
-
-      const body = {
-        model,
-        system: 'You are a concise build/test triage assistant. Follow the JSON schema strictly.',
-        prompt: promptParts.join('\n\n'),
-        format: schema,
-        stream: false,
+      const options = buildOptions({ ...args, num_ctx: effectiveNumCtx, temperature: 0 });
+      const buildBody = (limit) => {
+        const trimmedLog = trimLogDeterministically(combined, limit);
+        const promptParts = [
+          `Analyze this failed command output (${args.command} ${cmdArgs.join(' ')}, exit code ${exitCode}${timedOut ? ', TIMED OUT' : ''}) and return a concise structured JSON error report.`,
+          args.focus ? `Focus especially on: ${args.focus}` : '',
+          'Extract exact file:line locations if present.',
+          `Output:\n---\n${trimmedLog}\n---`,
+        ].filter(Boolean);
+        const b = {
+          model,
+          system: 'You are a concise build/test triage assistant. Follow the JSON schema strictly.',
+          prompt: promptParts.join('\n\n'),
+          format: schema,
+          stream: false,
+        };
+        if (options) b.options = options;
+        applyCommonTopLevel(b, args);
+        return b;
       };
-      const options = buildOptions({ ...args, temperature: 0 });
-      if (options) body.options = options;
-      applyCommonTopLevel(body, args);
 
-      const data = await runGenerateRaw(body, 'ollama_run_and_triage');
+      const data = await runWithContextRetry(buildBody, safeMaxChars, 'ollama_run_and_triage');
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const triage = check.valid ? check.parsed : { parse_warning: true, raw_summary: cleaned };
@@ -779,17 +795,7 @@ export function createQaHandlers(deps) {
         return b;
       };
 
-      let data;
-      try {
-        data = await runGenerateRaw(buildBody(effectivePerFile), 'ollama_extract');
-      } catch (err) {
-        if (/context length/i.test(err?.message || '')) {
-          const shrunkLimit = Math.max(1200, Math.floor(effectivePerFile * 0.5));
-          data = await runGenerateRaw(buildBody(shrunkLimit), 'ollama_extract');
-        } else {
-          throw err;
-        }
-      }
+      const data = await runWithContextRetry(buildBody, effectivePerFile, 'ollama_extract');
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const resultObj = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
@@ -859,9 +865,11 @@ export function createQaHandlers(deps) {
       }
 
       const deterministicFindings = scanDiffDeterministically(rawDiff, 40);
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 28000;
-      const truncated = rawDiff.length > maxChars;
-      const diffForModel = truncated ? capToolOutput(rawDiff, maxChars) : rawDiff;
+      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
+      const truncated = rawDiff.length > safeMaxChars;
+      const statTrimmed = capToolOutput(statOut.trim(), 2000);
 
       let llmReview;
       if (args.include_llm_review !== false) {
@@ -890,18 +898,22 @@ export function createQaHandlers(deps) {
           additionalProperties: false,
         };
 
-        const body = {
-          model,
-          system: 'You are a concise pre-commit code reviewer. Focus only on concrete bugs, security issues, regressions, and edge cases visible in the diff. Follow the JSON schema strictly.',
-          prompt: `Review these changes and report concrete risks only.\n\nGit status:\n${statusOut.trim() || '(clean)'}\n\nDiff stat:\n${statOut.trim()}\n\nDiff:\n${diffForModel}`,
-          format: schema,
-          stream: false,
+        const options = buildOptions({ ...args, num_ctx: effectiveNumCtx, temperature: 0 });
+        const buildBody = (limit) => {
+          const diffForModel = rawDiff.length > limit ? capToolOutput(rawDiff, limit) : rawDiff;
+          const b = {
+            model,
+            system: 'You are a concise pre-commit code reviewer. Focus only on concrete bugs, security issues, regressions, and edge cases visible in the diff. Follow the JSON schema strictly.',
+            prompt: `Review these changes and report concrete risks only.\n\nGit status:\n${statusOut.trim() || '(clean)'}\n\nDiff stat:\n${statTrimmed}\n\nDiff:\n${diffForModel}`,
+            format: schema,
+            stream: false,
+          };
+          if (options) b.options = options;
+          applyCommonTopLevel(b, args);
+          return b;
         };
-        const options = buildOptions({ ...args, temperature: 0 });
-        if (options) body.options = options;
-        applyCommonTopLevel(body, args);
 
-        const data = await runGenerateRaw(body, 'ollama_review_changes');
+        const data = await runWithContextRetry(buildBody, safeMaxChars, 'ollama_review_changes');
         const cleaned = stripMarkdownCodeFences(data.response ?? '');
         const check = validateJsonString(cleaned);
         llmReview = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };

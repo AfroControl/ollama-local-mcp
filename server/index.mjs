@@ -982,6 +982,18 @@ async function runChatRaw(body, toolName = 'ollama_chat') {
   return data;
 }
 
+async function runGenerateWithContextRetry(buildBody, initialLimit, toolName) {
+  try {
+    return await runGenerateRaw(buildBody(initialLimit), toolName);
+  } catch (err) {
+    if (/context length/i.test(err?.message || '')) {
+      const shrunk = Math.max(1200, Math.floor(initialLimit * 0.5));
+      return await runGenerateRaw(buildBody(shrunk), toolName);
+    }
+    throw err;
+  }
+}
+
 const AGENT_IGNORED_DIRS = new Set([
   '.git',
   'node_modules',
@@ -1762,7 +1774,8 @@ async function handleToolCall(name, args = {}) {
         throw new Error('Provide non-empty "text" or "input_file".');
       }
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 40000;
-      const trimmedLog = trimLogDeterministically(content, maxChars);
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
       const model = args.model || DEFAULT_MODEL;
 
       const schema = {
@@ -1786,25 +1799,28 @@ async function handleToolCall(name, args = {}) {
         additionalProperties: false,
       };
 
-      const promptParts = [
-        'Analyze this log and return a concise structured JSON error report.',
-        args.focus ? `Focus especially on: ${args.focus}` : '',
-        'Extract exact file:line locations if present. If no error exists, set has_error to false and severity to "info".',
-        `Log:\n---\n${trimmedLog}\n---`,
-      ].filter(Boolean);
-
-      const body = {
-        model,
-        system: 'You are a concise log triage assistant. Follow the JSON schema strictly.',
-        prompt: promptParts.join('\n\n'),
-        format: schema,
-        stream: false,
+      const options = buildOptions({ ...args, num_ctx: effectiveNumCtx, temperature: 0 });
+      const buildBody = (limit) => {
+        const trimmedLog = trimLogDeterministically(content, limit);
+        const promptParts = [
+          'Analyze this log and return a concise structured JSON error report.',
+          args.focus ? `Focus especially on: ${args.focus}` : '',
+          'Extract exact file:line locations if present. If no error exists, set has_error to false and severity to "info".',
+          `Log:\n---\n${trimmedLog}\n---`,
+        ].filter(Boolean);
+        const b = {
+          model,
+          system: 'You are a concise log triage assistant. Follow the JSON schema strictly.',
+          prompt: promptParts.join('\n\n'),
+          format: schema,
+          stream: false,
+        };
+        if (options) b.options = options;
+        applyCommonTopLevel(b, args);
+        return b;
       };
-      const options = buildOptions({ ...args, temperature: 0 });
-      if (options) body.options = options;
-      applyCommonTopLevel(body, args);
 
-      const data = await runGenerateRaw(body, 'ollama_summarize_log');
+      const data = await runGenerateWithContextRetry(buildBody, safeMaxChars, 'ollama_summarize_log');
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
 
@@ -1880,12 +1896,10 @@ async function handleToolCall(name, args = {}) {
       }
 
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 32000;
-      let diffText = rawDiff;
-      let truncated = false;
-      if (diffText.length > maxChars) {
-        diffText = `${diffText.slice(0, maxChars)}\n\n[truncated: diff exceeded ${maxChars} chars; full --stat is included above]`;
-        truncated = true;
-      }
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
+      const truncated = rawDiff.length > safeMaxChars;
+      const statTrimmed = capToolOutput(rawStat.trim(), 2000);
 
       const task = args.task || 'summary';
       let taskInstruction;
@@ -1901,17 +1915,24 @@ async function handleToolCall(name, args = {}) {
       }
 
       const model = args.model || DEFAULT_MODEL;
-      const body = {
-        model,
-        system: 'You are a concise local git diff analyst. Return only the requested output with no preamble.',
-        prompt: `${taskInstruction}\n\nDiff stat:\n${rawStat}\n\nDiff:\n${diffText}`,
-        stream: false,
+      const options = buildOptions({ ...args, num_ctx: effectiveNumCtx });
+      const buildBody = (limit) => {
+        const diffText =
+          rawDiff.length > limit
+            ? `${rawDiff.slice(0, limit)}\n\n[truncated: diff exceeded ${limit} chars; full --stat is summarized above]`
+            : rawDiff;
+        const b = {
+          model,
+          system: 'You are a concise local git diff analyst. Return only the requested output with no preamble.',
+          prompt: `${taskInstruction}\n\nDiff stat:\n${statTrimmed}\n\nDiff:\n${diffText}`,
+          stream: false,
+        };
+        if (options) b.options = options;
+        applyCommonTopLevel(b, args);
+        return b;
       };
-      const options = buildOptions(args);
-      if (options) body.options = options;
-      applyCommonTopLevel(body, args);
 
-      const data = await runGenerateRaw(body, 'ollama_git_diff');
+      const data = await runGenerateWithContextRetry(buildBody, safeMaxChars, 'ollama_git_diff');
       const output = (data.response ?? '').trim();
 
       if (args.output_file) {
