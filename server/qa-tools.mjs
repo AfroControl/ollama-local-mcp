@@ -384,41 +384,78 @@ function smartTrimNumberedFile(content, question, maxChars) {
 
   const headBudget = Math.floor(maxChars * 0.25);
   const tailBudget = Math.floor(maxChars * 0.25);
-  const midBudget = Math.max(0, maxChars - headBudget - tailBudget - 250);
+  const midHeader = `\n... [middle truncated; original numbered length: ${numbered.length} chars] ...`;
+  const matchHeader = '\n[lines matching question keywords]\n';
+  const tailHeader = '\n... [tail of file] ...\n';
+  const overhead = midHeader.length + matchHeader.length + tailHeader.length + 16;
+  const midBudget = Math.max(0, maxChars - headBudget - tailBudget - overhead);
 
   const head = numbered.slice(0, headBudget);
   const tail = numbered.slice(numbered.length - tailBudget);
   const middle = numbered.slice(headBudget, numbered.length - tailBudget);
 
-  const stopWords = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'where', 'what', 'which', 'how', 'que', 'con', 'para', 'por', 'los', 'las', 'una', 'uno', 'donde', 'como', 'cual', 'esta', 'este']);
-  const keywords = String(question || '')
-    .toLowerCase()
-    .split(/[^a-z0-9_]+/)
-    .filter((w) => w.length >= 3 && !stopWords.has(w));
+  const stopWords = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'where', 'what', 'which', 'how',
+    'file', 'files', 'line', 'lines', 'code', 'value', 'show', 'list', 'find', 'set',
+    'exact', 'number', 'numbers',
+    'que', 'con', 'para', 'por', 'los', 'las', 'una', 'uno', 'donde', 'como', 'cual', 'esta', 'este',
+    'archivo', 'archivos', 'linea', 'lineas', 'numero', 'numeros', 'muestra', 'indica', 'lista', 'busca', 'tiene', 'exactos',
+  ]);
+  const keywords = Array.from(
+    new Set(
+      String(question || '')
+        .toLowerCase()
+        .split(/[^a-z0-9_]+/)
+        .filter((w) => w.length >= 3 && !stopWords.has(w))
+    )
+  );
 
   const matched = [];
-  let used = 0;
-  if (keywords.length > 0) {
-    for (const line of middle.split('\n')) {
+  if (keywords.length > 0 && midBudget > 0) {
+    const scored = [];
+    const midLines = middle.split('\n');
+    for (let idx = 0; idx < midLines.length; idx += 1) {
+      const line = midLines[idx];
       const lower = line.toLowerCase();
-      if (keywords.some((kw) => lower.includes(kw))) {
-        const nextLen = line.length + 1;
-        if (used + nextLen > midBudget) break;
-        matched.push(line);
-        used += nextLen;
+      let score = 0;
+      for (const kw of keywords) {
+        if (lower.includes(kw)) {
+          score += kw.includes('_') ? 4 : kw.length >= 6 ? 2 : 1;
+        }
       }
+      if (score > 0) scored.push({ idx, line, score });
     }
+    scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+    const chosen = [];
+    let used = 0;
+    for (const item of scored) {
+      const nextLen = item.line.length + 1;
+      if (used + nextLen > midBudget) break;
+      chosen.push(item);
+      used += nextLen;
+    }
+    chosen.sort((a, b) => a.idx - b.idx);
+    for (const item of chosen) matched.push(item.line);
   }
 
-  const parts = [
-    head,
-    `\n... [middle truncated; original numbered length: ${numbered.length} chars] ...`,
-  ];
+  const parts = [head, midHeader];
   if (matched.length > 0) {
-    parts.push(`\n[lines matching question keywords]\n${matched.join('\n')}`);
+    parts.push(`${matchHeader}${matched.join('\n')}`);
   }
-  parts.push(`\n... [tail of file] ...\n${tail}`);
-  return parts.join('\n');
+  parts.push(`${tailHeader}${tail}`);
+  let result = parts.join('\n');
+  if (result.length > maxChars) {
+    if (matched.length > 0) {
+      const matchedBlock = `${matchHeader}${matched.join('\n')}`;
+      const remain = Math.max(0, maxChars - matchedBlock.length - midHeader.length - tailHeader.length - 8);
+      const half = Math.floor(remain / 2);
+      result = [head.slice(0, half), midHeader, matchedBlock, tailHeader, tail.slice(tail.length - half)].join('\n');
+    }
+    if (result.length > maxChars) {
+      result = result.slice(0, maxChars);
+    }
+  }
+  return result;
 }
 
 function scanDiffDeterministically(rawDiff, maxFindings = 40) {
@@ -649,6 +686,12 @@ export function createQaHandlers(deps) {
         1000,
         Math.min(60000, Number.isInteger(args.max_chars_per_file) ? args.max_chars_per_file : 24000)
       );
+      const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
+      const maxTotalChars = Math.max(8000, Math.min(48000, Math.floor(effectiveNumCtx * 1.35)));
+      const effectivePerFile = Math.min(
+        maxPerFile,
+        Math.max(1500, Math.floor(maxTotalChars / args.files.length))
+      );
 
       let rootReal = null;
       if (args.root_dir) {
@@ -659,7 +702,7 @@ export function createQaHandlers(deps) {
         }
       }
 
-      const fileBlocks = [];
+      const loadedFiles = [];
       for (const fp of args.files) {
         if (typeof fp !== 'string' || !fp.trim()) {
           throw new Error(`Invalid file path: ${JSON.stringify(fp)}`);
@@ -684,9 +727,14 @@ export function createQaHandlers(deps) {
         }
         const text = await fs.readFile(real, 'utf8');
         const label = rootReal ? path.relative(rootReal, real).replace(/\\/g, '/') : fp;
-        const trimmed = smartTrimNumberedFile(text, args.question, maxPerFile);
-        fileBlocks.push(`File: ${label}\n---\n${trimmed}\n---`);
+        loadedFiles.push({ label, text });
       }
+
+      const buildBlocks = (perFileLimit) =>
+        loadedFiles.map(({ label, text }) => {
+          const trimmed = smartTrimNumberedFile(text, args.question, perFileLimit);
+          return `File: ${label}\n---\n${trimmed}\n---`;
+        });
 
       const model = args.model || DEFAULT_MODEL;
       const schema = {
@@ -712,18 +760,36 @@ export function createQaHandlers(deps) {
         additionalProperties: false,
       };
 
-      const body = {
-        model,
-        system: 'You are a surgical code and document extractor. Answer ONLY from the provided numbered files, cite exact line ranges (e.g. "L42-L55"), and never invent facts.',
-        prompt: `Question: ${args.question}\n\n${fileBlocks.join('\n\n')}`,
-        format: schema,
-        stream: false,
-      };
-      const options = buildOptions({ ...args, temperature: 0 });
-      if (options) body.options = options;
-      applyCommonTopLevel(body, args);
+      const options = buildOptions({
+        ...args,
+        num_ctx: effectiveNumCtx,
+        temperature: 0,
+      });
 
-      const data = await runGenerateRaw(body, 'ollama_extract');
+      const buildBody = (perFileLimit) => {
+        const b = {
+          model,
+          system: 'You are a surgical code and document extractor. Answer ONLY from the provided numbered files, cite exact line ranges (e.g. "L42-L55"), and never invent facts.',
+          prompt: `Question: ${args.question}\n\n${buildBlocks(perFileLimit).join('\n\n')}`,
+          format: schema,
+          stream: false,
+        };
+        if (options) b.options = options;
+        applyCommonTopLevel(b, args);
+        return b;
+      };
+
+      let data;
+      try {
+        data = await runGenerateRaw(buildBody(effectivePerFile), 'ollama_extract');
+      } catch (err) {
+        if (/context length/i.test(err?.message || '')) {
+          const shrunkLimit = Math.max(1200, Math.floor(effectivePerFile * 0.5));
+          data = await runGenerateRaw(buildBody(shrunkLimit), 'ollama_extract');
+        } else {
+          throw err;
+        }
+      }
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const resultObj = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
