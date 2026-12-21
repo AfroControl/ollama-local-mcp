@@ -1,0 +1,43 @@
+{
+  "pixel-agents-cloud": {
+    "enabled": false,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pixel-agents-hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pixel-agents-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pixel-agents-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pixel-agents-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

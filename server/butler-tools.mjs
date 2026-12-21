@@ -700,6 +700,7 @@ function countAndReplace(text, regex, replacer) {
 export function createButlerHandlers(deps) {
   const {
     DEFAULT_MODEL,
+    CODE_MODEL,
     AGENT_IGNORED_DIRS,
     isBinaryBuffer,
     capToolOutput,
@@ -711,6 +712,7 @@ export function createButlerHandlers(deps) {
     resolveInputText,
     execFileAsync,
   } = deps;
+  const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
 
   async function translateInBatches(keyValueMap, { targetLanguage, sourceLanguage, context, batchSize, args }) {
     const keys = Object.keys(keyValueMap);
@@ -882,7 +884,7 @@ export function createButlerHandlers(deps) {
 
       let summaryText;
       if (args.summarize && entries.length > 0) {
-        const model = args.model || DEFAULT_MODEL;
+        const model = args.model || effectiveCodeModel;
         const promptParts = [
           'Summarize the architecture and key responsibilities of this repository map concisely (max 12 bullet points).',
           args.focus ? `Focus especially on: ${args.focus}` : '',
@@ -1181,7 +1183,7 @@ export function createButlerHandlers(deps) {
       }
 
       const fileResults = [];
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || effectiveCodeModel;
       const options = buildOptions(args);
 
       for (const f of filePlan) {

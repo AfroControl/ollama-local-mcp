@@ -527,6 +527,7 @@ function scanDiffDeterministically(rawDiff, maxFindings = 40) {
 export function createQaHandlers(deps) {
   const {
     DEFAULT_MODEL,
+    CODE_MODEL,
     isBinaryBuffer,
     capToolOutput,
     trimLogDeterministically,
@@ -537,6 +538,7 @@ export function createQaHandlers(deps) {
     validateJsonString,
     execFileAsync,
   } = deps;
+  const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
 
   async function runWithContextRetry(buildBody, initialLimit, toolName) {
     try {
@@ -624,7 +626,7 @@ export function createQaHandlers(deps) {
 
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || effectiveCodeModel;
       const schema = {
         type: 'object',
         properties: {
@@ -752,7 +754,7 @@ export function createQaHandlers(deps) {
           return `File: ${label}\n---\n${trimmed}\n---`;
         });
 
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || effectiveCodeModel;
       const schema = {
         type: 'object',
         properties: {
@@ -873,7 +875,7 @@ export function createQaHandlers(deps) {
 
       let llmReview;
       if (args.include_llm_review !== false) {
-        const model = args.model || DEFAULT_MODEL;
+        const model = args.model || effectiveCodeModel;
         const schema = {
           type: 'object',
           properties: {

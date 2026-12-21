@@ -33,7 +33,48 @@ const execFileAsync = promisify(execFile);
 const OLLAMA_HOST = (process.env.OLLAMA_HOST || 'http://localhost:11434').replace(/\/+$/, '');
 const DEFAULT_MODEL = process.env.OLLAMA_DEFAULT_MODEL || 'gemma4:e4b';
 const DEFAULT_EMBED_MODEL = process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text';
+const CODE_MODEL = process.env.OLLAMA_CODE_MODEL || DEFAULT_MODEL;
+const VISION_MODEL = process.env.OLLAMA_VISION_MODEL || DEFAULT_MODEL;
+const VERIFY_MODEL = process.env.OLLAMA_VERIFY_MODEL || '';
 const DEFAULT_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || undefined;
+
+const CODE_TOOLS = new Set([
+  'ollama_run_and_triage',
+  'ollama_extract',
+  'ollama_review_changes',
+  'ollama_scaffold',
+  'ollama_git_diff',
+  'ollama_summarize_log',
+  'ollama_repo_map',
+]);
+
+function hasImagesInArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return false;
+  if (Array.isArray(args.image_paths) && args.image_paths.length > 0) return true;
+  if (
+    toolName === 'ollama_chat' &&
+    Array.isArray(args.messages) &&
+    args.messages.some((m) => Array.isArray(m?.image_paths) && m.image_paths.length > 0)
+  ) {
+    return true;
+  }
+  if (
+    toolName === 'ollama_batch_classify' &&
+    Array.isArray(args.items) &&
+    args.items.some((item) => Array.isArray(item?.image_paths) && item.image_paths.length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveToolModel(toolName, args) {
+  if (typeof args?.model === 'string' && args.model.trim()) return args.model.trim();
+  if (toolName === 'ollama_embed') return DEFAULT_EMBED_MODEL;
+  if (hasImagesInArgs(toolName, args)) return VISION_MODEL;
+  if (CODE_TOOLS.has(toolName)) return CODE_MODEL;
+  return DEFAULT_MODEL;
+}
 const STATS_FILE =
   process.env.OLLAMA_STATS_FILE ||
   path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'stats.json');
@@ -1375,7 +1416,8 @@ function trimLogDeterministically(text, maxChars = 40000) {
 }
 
 async function classifySingle(args, toolName = 'ollama_classify') {
-  const model = args.model || DEFAULT_MODEL;
+  const hasImages = Array.isArray(args.image_paths) && args.image_paths.length > 0;
+  const model = args.model || (hasImages ? VISION_MODEL : DEFAULT_MODEL);
   const mode = args.mode;
   const includeReason = Boolean(args.include_reason);
   const content = await resolveInputText(args.text, args.input_file);
@@ -1509,6 +1551,13 @@ async function handleToolCall(name, args = {}) {
                 version: versionData.version || 'unknown',
                 defaultModel: DEFAULT_MODEL,
                 defaultModelInstalled: hasDefault,
+                roleModels: {
+                  default: DEFAULT_MODEL,
+                  code: CODE_MODEL,
+                  vision: VISION_MODEL,
+                  verify: VERIFY_MODEL || DEFAULT_MODEL,
+                  embed: DEFAULT_EMBED_MODEL,
+                },
                 installedModels: models,
                 loadedModels,
                 enabledToolGroups: ENABLED_GROUPS,
@@ -1543,7 +1592,8 @@ async function handleToolCall(name, args = {}) {
     }
 
     case 'ollama_generate': {
-      const model = args.model || DEFAULT_MODEL;
+      const hasImages = Array.isArray(args.image_paths) && args.image_paths.length > 0;
+      const model = args.model || (hasImages ? VISION_MODEL : DEFAULT_MODEL);
       let fullPrompt = args.prompt;
       if (args.input_file) {
         const fileContent = await fs.readFile(args.input_file, 'utf8');
@@ -1566,7 +1616,7 @@ async function handleToolCall(name, args = {}) {
       let output = (await runGenerateRaw(body, 'ollama_generate')).response ?? '';
 
       if (args.verify) {
-        const verifyModel = args.verify_model || model;
+        const verifyModel = args.verify_model || VERIFY_MODEL || model;
         const criteria =
           args.verify_criteria ||
           'Check accuracy, completeness, and formatting against the original instructions. Fix any errors and return ONLY the final corrected output with no extra commentary.';
@@ -1631,7 +1681,10 @@ async function handleToolCall(name, args = {}) {
     }
 
     case 'ollama_chat': {
-      const model = args.model || DEFAULT_MODEL;
+      const hasImages =
+        Array.isArray(args.messages) &&
+        args.messages.some((m) => Array.isArray(m?.image_paths) && m.image_paths.length > 0);
+      const model = args.model || (hasImages ? VISION_MODEL : DEFAULT_MODEL);
       const messages = [];
       for (const msg of args.messages || []) {
         const outMsg = { role: msg.role, content: msg.content };
@@ -1777,7 +1830,7 @@ async function handleToolCall(name, args = {}) {
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 40000;
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : 16384;
       const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || CODE_MODEL;
 
       const schema = {
         type: 'object',
@@ -1915,7 +1968,7 @@ async function handleToolCall(name, args = {}) {
           'Provide a concise structured summary of the changes grouped by area or file. Avoid filler.';
       }
 
-      const model = args.model || DEFAULT_MODEL;
+      const model = args.model || CODE_MODEL;
       const options = buildOptions({ ...args, num_ctx: effectiveNumCtx });
       const buildBody = (limit) => {
         const diffText =
@@ -2268,6 +2321,7 @@ async function handleToolCall(name, args = {}) {
 
 const butlerHandlers = createButlerHandlers({
   DEFAULT_MODEL,
+  CODE_MODEL,
   AGENT_IGNORED_DIRS,
   isBinaryBuffer,
   capToolOutput,
@@ -2282,6 +2336,7 @@ const butlerHandlers = createButlerHandlers({
 
 const qaHandlers = createQaHandlers({
   DEFAULT_MODEL,
+  CODE_MODEL,
   isBinaryBuffer,
   capToolOutput,
   trimLogDeterministically,
@@ -2297,6 +2352,7 @@ const pixelBridge = createPixelAgentsBridge({
   ollamaFetch,
   defaultModel: DEFAULT_MODEL,
   defaultEmbedModel: DEFAULT_EMBED_MODEL,
+  resolveModel: resolveToolModel,
 });
 
 function send(msg) {

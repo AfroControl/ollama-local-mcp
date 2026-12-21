@@ -134,6 +134,9 @@ Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json
 | `OLLAMA_PIXEL_AGENTS` | `false` | Set to `true` to show Ollama models as animated characters in Pixel Agents (`v1.7+`; requires **Watch All Sessions**). |
 | `OLLAMA_PIXEL_AGENTS_MODE` | `installed` | `installed` (1 character per installed model) or `active` (spawn lazily on first tool call). |
 | `OLLAMA_PIXEL_AGENTS_POLL_MS` | `30000` | Optional `/api/tags` refresh interval (ms) in `installed` mode. |
+| `OLLAMA_PIXEL_AGENTS_CLEANUP_ON_EXIT` | `false` | Keep the same Ollama avatars/desks across restarts (`false`) or remove them on MCP exit (`true`). |
+
+> **Antigravity cloud-agent hook:** to also show your Antigravity cloud agent in Pixel Agents alongside local Ollama models, set `"enabled": true` in `hooks.json` (uses `hooks/pixel-agents-hook.mjs`, always emits `{}` so permission prompts are never bypassed).
 
 ## Measuring Real Work (`activity.jsonl` & CLI Report)
 

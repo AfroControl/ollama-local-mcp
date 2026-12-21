@@ -19,6 +19,7 @@ import path from 'node:path';
 const PIXEL_DIR = path.join(os.homedir(), '.pixel-agents');
 const SERVERS_DIR = path.join(PIXEL_DIR, 'servers');
 const LEGACY_SERVER_JSON = path.join(PIXEL_DIR, 'server.json');
+const SESSION_ANCHOR_DIR = path.join(PIXEL_DIR, 'ollama-anchors', 'local');
 const HOOK_PATH = '/api/hooks/claude';
 const REQUEST_TIMEOUT_MS = 1500;
 
@@ -146,6 +147,77 @@ function modelToVirtualCwd(model) {
   return `/ollama-local/${String(model)}`;
 }
 
+function modelToSafeDirName(model) {
+  const raw = String(model).replace(/[/\\]+/g, '_');
+  return process.platform === 'win32' ? raw.replace(/:/g, '-') : raw;
+}
+
+function ensureTranscriptAnchor(model, sessionId) {
+  const dir = path.join(SESSION_ANCHOR_DIR, modelToSafeDirName(model));
+  const filePath = path.join(dir, `${sessionId}.jsonl`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, '', 'utf8');
+    }
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
+function removeTranscriptAnchor(filePath) {
+  if (!filePath) return;
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+const MAX_ANCHOR_METADATA_READ_BYTES = 65536;
+
+function ensureAnchorMetadata(filePath, teamName, agentName) {
+  if (!filePath || !teamName || !agentName) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size <= MAX_ANCHOR_METADATA_READ_BYTES) {
+        const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i].trim();
+          if (!line) continue;
+          try {
+            const parsed = JSON.parse(line);
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              typeof parsed.teamName === 'string' &&
+              typeof parsed.agentName === 'string'
+            ) {
+              if (parsed.teamName === teamName && parsed.agentName === agentName) {
+                return;
+              }
+              break;
+            }
+          } catch {
+            // Ignore malformed trailing lines.
+          }
+        }
+      }
+    }
+    const record = JSON.stringify({
+      type: 'custom-title',
+      customTitle: agentName,
+      teamName,
+      agentName,
+    });
+    fs.appendFileSync(filePath, `${record}\n`, 'utf8');
+  } catch {
+    // Best-effort only.
+  }
+}
+
 function mapToolToHook(toolName, args = {}) {
   if (toolName === 'ollama_run_and_triage') {
     const cmdParts = [args?.command, ...(Array.isArray(args?.args) ? args.args : [])]
@@ -175,7 +247,11 @@ function mapToolToHook(toolName, args = {}) {
   };
 }
 
-export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbedModel }) {
+function formatLocalAgentName(model) {
+  return `🟢 ${String(model)}`;
+}
+
+export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbedModel, resolveModel }) {
   const enabled =
     process.env.OLLAMA_PIXEL_AGENTS === 'true' || process.env.OLLAMA_PIXEL_AGENTS === '1';
   const mode = (process.env.OLLAMA_PIXEL_AGENTS_MODE || 'installed').toLowerCase() === 'active'
@@ -185,12 +261,29 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     5000,
     Math.min(300000, Number.parseInt(process.env.OLLAMA_PIXEL_AGENTS_POLL_MS || '30000', 10) || 30000)
   );
+  const cleanupOnExit =
+    process.env.OLLAMA_PIXEL_AGENTS_CLEANUP_ON_EXIT === 'true' ||
+    process.env.OLLAMA_PIXEL_AGENTS_CLEANUP_ON_EXIT === '1';
 
   // serverKey -> Set<model>
   const registeredByServer = new Map();
+  // model -> anchor .jsonl file path (keeps Pixel Agents stale watcher happy)
+  const anchorFiles = new Map();
+  // Installed model tags returned by /api/tags (for canonicalizing e.g. nomic-embed-text -> :latest)
+  const knownInstalledModels = new Set();
   let pollTimer = null;
   let syncing = false;
   let seq = 0;
+
+  function canonicalizeModelName(model) {
+    const name = String(model || '');
+    if (!name) return name;
+    if (knownInstalledModels.has(name)) return name;
+    if (!name.includes(':') && knownInstalledModels.has(`${name}:latest`)) {
+      return `${name}:latest`;
+    }
+    return name;
+  }
 
   async function ensureModelRegistered(servers, model) {
     if (!servers.length || !model) return;
@@ -203,16 +296,22 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
     });
     if (targets.length === 0) return;
 
+    const transcriptPath = ensureTranscriptAnchor(model, sessionId);
+    if (transcriptPath) anchorFiles.set(model, transcriptPath);
+
     await postHookEvent(targets, {
       hook_event_name: 'SessionStart',
       session_id: sessionId,
-      source: 'startup',
+      source: 'resume',
       cwd,
+      ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
     });
     await postHookEvent(targets, {
       hook_event_name: 'Stop',
       session_id: sessionId,
     });
+
+    ensureAnchorMetadata(transcriptPath, `ollama-local:v2:${model}`, formatLocalAgentName(model));
 
     for (const s of targets) {
       if (!registeredByServer.has(s.key)) registeredByServer.set(s.key, new Set());
@@ -240,6 +339,8 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       }
 
       const installedSet = new Set(installed);
+      knownInstalledModels.clear();
+      for (const m of installed) knownInstalledModels.add(m);
       for (const model of installed) {
         await ensureModelRegistered(servers, model);
       }
@@ -259,6 +360,12 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
           }
         }
       }
+      for (const model of Array.from(anchorFiles.keys())) {
+        if (!installedSet.has(model)) {
+          removeTranscriptAnchor(anchorFiles.get(model));
+          anchorFiles.delete(model);
+        }
+      }
     } finally {
       syncing = false;
     }
@@ -270,10 +377,13 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       const servers = discoverLiveServers();
       if (servers.length === 0) return null;
 
-      const model =
-        toolName === 'ollama_embed'
-          ? (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultEmbedModel
-          : (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultModel;
+      const rawModel =
+        typeof resolveModel === 'function'
+          ? resolveModel(toolName, toolArgs)
+          : toolName === 'ollama_embed'
+            ? (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultEmbedModel
+            : (typeof toolArgs?.model === 'string' && toolArgs.model) || defaultModel;
+      const model = canonicalizeModelName(rawModel);
 
       const sawNewServer = servers.some((s) => !registeredByServer.has(s.key));
       await ensureModelRegistered(servers, model);
@@ -284,6 +394,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       const sessionId = modelToSessionId(model);
       const toolUseId = `ollama-${Date.now()}-${++seq}`;
       const mapped = mapToolToHook(toolName, toolArgs);
+      const transcriptPath = anchorFiles.get(model);
 
       await postHookEvent(servers, {
         hook_event_name: 'PreToolUse',
@@ -292,6 +403,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
         tool_name: mapped.tool_name,
         tool_input: mapped.tool_input,
         cwd: modelToVirtualCwd(model),
+        ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
       });
 
       return { servers, sessionId, toolUseId, model };
@@ -333,7 +445,7 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
       clearInterval(pollTimer);
       pollTimer = null;
     }
-    if (!enabled) return;
+    if (!enabled || !cleanupOnExit) return;
     try {
       const servers = discoverLiveServers();
       if (servers.length === 0) return;
@@ -349,6 +461,10 @@ export function createPixelAgentsBridge({ ollamaFetch, defaultModel, defaultEmbe
         }
         reg.clear();
       }
+      for (const filePath of anchorFiles.values()) {
+        removeTranscriptAnchor(filePath);
+      }
+      anchorFiles.clear();
     } catch {
       // Ignore shutdown errors.
     }
