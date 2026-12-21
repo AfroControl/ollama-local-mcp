@@ -61,6 +61,18 @@ No code changes are required — just set `OLLAMA_DEFAULT_MODEL` (and `OLLAMA_HO
 | **Power** | 32+ GB RAM / 16+ GB VRAM | `gemma4:26b` or `qwen2.5-coder:14b`/`32b` | Can pair a larger model with `verify_model` for local double-pass audits. |
 | **Remote (LAN)** | Weak laptop + home server/GPU | Any model on the remote host | Point `OLLAMA_HOST` to `http://<SERVER_IP>:11434`. |
 
+### Performance Tip (4–8 GB VRAM Laptops)
+
+On laptops with 4–8 GB VRAM and 16–32+ GB system RAM, enable Flash Attention and quantized KV cache on your **Ollama daemon** (e.g. `sudo systemctl edit ollama`) so more layers stay in fast VRAM instead of spilling to slower DDR4/DDR5 RAM:
+
+```ini
+[Service]
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+Environment="OLLAMA_KEEP_ALIVE=30m"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+```
+
 ## Manual Configuration
 
 Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json) and replace `/ABSOLUTE/PATH/TO/ollama-local-mcp/server/index.mjs` with the actual path on your machine:
@@ -104,6 +116,7 @@ Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama base URL (local or LAN). |
 | `OLLAMA_DEFAULT_MODEL` | `gemma4:e4b` | Default model tag for generation, chat, triage, logs, diffs, scaffolding, i18n, review, and agent runs. |
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Default model tag for `ollama_embed`. |
+| `OLLAMA_KEEP_ALIVE` | *(Ollama default)* | Optional default `keep_alive` (e.g. `30m`) sent when a call omits it, preventing frequent reloads. |
 | `OLLAMA_STATS_FILE` | `<repo_dir>/stats.json` | Path for cumulative JSON counters. |
 | `OLLAMA_LOG_FILE` | `<repo_dir>/activity.jsonl` | Path for append-only per-call JSONL activity log. |
 | `OLLAMA_LOG_ENABLED` | `true` | Set to `false` or `0` to disable per-call JSONL logging. |

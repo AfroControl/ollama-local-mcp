@@ -176,6 +176,18 @@ async function main() {
   const gpu = detectGpu();
   const recommendation = recommendProfile(ramGb, gpu);
   const selectedModel = opts.model || recommendation.model;
+  const vramTuningTip =
+    gpu && gpu.vendor === 'NVIDIA' && gpu.vram_gb > 0 && gpu.vram_gb <= 8
+      ? {
+          reason: `Detected ${gpu.name} (${gpu.vram_gb} GB VRAM) with ${ramGb} GB RAM`,
+          ollama_env: {
+            OLLAMA_FLASH_ATTENTION: '1',
+            OLLAMA_KV_CACHE_TYPE: 'q8_0',
+            ...(ramGb >= 16 ? { OLLAMA_KEEP_ALIVE: '30m', OLLAMA_MAX_LOADED_MODELS: '2' } : {}),
+          },
+          note: 'Enable flash attention + q8_0 KV cache on the Ollama service so more layers fit in VRAM instead of slower system RAM.',
+        }
+      : null;
 
   const ollama = await checkOllama(opts.host);
   const hasModel =
@@ -223,6 +235,7 @@ async function main() {
     },
     recommendation,
     selected_model: selectedModel,
+    vram_tuning_tip: vramTuningTip,
     ollama,
     pull_commands: pullCommands,
     client: opts.client,
@@ -252,6 +265,14 @@ async function main() {
   if (pullCommands.length > 0) {
     console.log('\nSuggested pull commands:');
     for (const cmd of pullCommands) console.log(`  ${cmd}`);
+  }
+  if (vramTuningTip) {
+    const envPairs = Object.entries(vramTuningTip.ollama_env)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(' ');
+    console.log(`\nPerformance tip (${vramTuningTip.reason}):`);
+    console.log(`  ${vramTuningTip.note}`);
+    console.log(`  Recommended Ollama daemon env: ${envPairs}`);
   }
   console.log(`\n${clientHint(opts.client)}`);
   console.log('\nReady-to-paste mcp.json:');

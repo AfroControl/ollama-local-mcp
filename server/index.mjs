@@ -32,6 +32,7 @@ const execFileAsync = promisify(execFile);
 const OLLAMA_HOST = (process.env.OLLAMA_HOST || 'http://localhost:11434').replace(/\/+$/, '');
 const DEFAULT_MODEL = process.env.OLLAMA_DEFAULT_MODEL || 'gemma4:e4b';
 const DEFAULT_EMBED_MODEL = process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text';
+const DEFAULT_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || undefined;
 const STATS_FILE =
   process.env.OLLAMA_STATS_FILE ||
   path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'stats.json');
@@ -687,6 +688,7 @@ function buildOptions(args) {
 function applyCommonTopLevel(body, args) {
   if (typeof args.think === 'boolean') body.think = args.think;
   if (args.keep_alive !== undefined) body.keep_alive = args.keep_alive;
+  else if (DEFAULT_KEEP_ALIVE !== undefined) body.keep_alive = DEFAULT_KEEP_ALIVE;
 }
 
 async function loadImagesBase64(imagePaths) {
@@ -2052,6 +2054,7 @@ async function handleToolCall(name, args = {}) {
       const options = buildOptions(args);
       if (options) body.options = options;
       if (args.keep_alive !== undefined) body.keep_alive = args.keep_alive;
+      else if (DEFAULT_KEEP_ALIVE !== undefined) body.keep_alive = DEFAULT_KEEP_ALIVE;
 
       let data;
       try {
