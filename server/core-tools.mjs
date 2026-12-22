@@ -715,6 +715,8 @@ export function createCoreHandlers(deps) {
     DEFAULT_NUM_CTX,
     OLLAMA_REQUEST_TIMEOUT_MS,
     AUTO_DEEP_MIN_LINES,
+    AUTO_DEEP_MIN_FILES,
+    ENFORCE_LLM_REVIEW,
     STATS_FILE,
     LOG_FILE,
     ENABLED_GROUPS,
@@ -1099,6 +1101,8 @@ export function createCoreHandlers(deps) {
                 defaultNumCtx: DEFAULT_NUM_CTX,
                 requestTimeoutMs: OLLAMA_REQUEST_TIMEOUT_MS,
                 autoDeepMinLines: AUTO_DEEP_MIN_LINES,
+                autoDeepMinFiles: AUTO_DEEP_MIN_FILES,
+                enforceLlmReview: ENFORCE_LLM_REVIEW,
                 roleModels: {
                   default: DEFAULT_MODEL,
                   code: CODE_MODEL,

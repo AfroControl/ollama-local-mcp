@@ -69,6 +69,15 @@ export const AUTO_DEEP_MIN_LINES = parseClampedInt(
   20,
   2000
 );
+export const AUTO_DEEP_MIN_FILES = parseClampedInt(
+  process.env.OLLAMA_AUTO_DEEP_MIN_FILES,
+  4,
+  1,
+  50
+);
+export const ENFORCE_LLM_REVIEW =
+  process.env.OLLAMA_ENFORCE_LLM_REVIEW === 'true' ||
+  process.env.OLLAMA_ENFORCE_LLM_REVIEW === '1';
 
 export const STATS_FILE = process.env.OLLAMA_STATS_FILE || path.join(REPO_ROOT, 'stats.json');
 export const LOG_FILE = process.env.OLLAMA_LOG_FILE || path.join(REPO_ROOT, 'activity.jsonl');
@@ -149,6 +158,15 @@ export function resolveToolModel(toolName, args) {
   if (toolName === 'ollama_embed' || toolName === 'ollama_semantic_search') return DEFAULT_EMBED_MODEL;
   if (toolName === 'ollama_visual_audit' || hasImagesInArgs(toolName, args)) return VISION_MODEL;
   if (
+    toolName === 'ollama_review_changes' &&
+    VERIFY_MODEL &&
+    args?.deep !== false &&
+    args?.staged === true &&
+    (args?.include_llm_review !== false || ENFORCE_LLM_REVIEW)
+  ) {
+    return VERIFY_MODEL || CODE_MODEL;
+  }
+  if (
     (toolName === 'ollama_review_changes' ||
       toolName === 'ollama_release_notes' ||
       toolName === 'ollama_extract' ||
@@ -201,6 +219,8 @@ export const RUNTIME_CONFIG = {
   OLLAMA_FAST_TIMEOUT_MS,
   OLLAMA_PROGRESS_INTERVAL_MS,
   AUTO_DEEP_MIN_LINES,
+  AUTO_DEEP_MIN_FILES,
+  ENFORCE_LLM_REVIEW,
   STATS_FILE,
   LOG_FILE,
   LOG_ENABLED,

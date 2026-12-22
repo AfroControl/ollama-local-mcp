@@ -250,12 +250,13 @@ export const QA_TOOLS = [
         },
         include_llm_review: {
           type: 'boolean',
-          description: 'Also run a structured local Ollama risk review over the diff (default: true).',
+          description:
+            'Also run a structured local Ollama risk review over the diff (default: true). When OLLAMA_ENFORCE_LLM_REVIEW=true, false is overridden on staged, high-severity, or substantial diffs.',
         },
         deep: {
           type: 'boolean',
           description:
-            'Use OLLAMA_VERIFY_MODEL (e.g. 14B) for a deeper local risk review. When omitted and OLLAMA_VERIFY_MODEL is configured, auto-scales to it for staged diffs, high-severity deterministic findings, or large diffs (>= OLLAMA_AUTO_DEEP_MIN_LINES lines or >= 4 files).',
+            'Use OLLAMA_VERIFY_MODEL (e.g. 14B) for a deeper local risk review. When omitted and OLLAMA_VERIFY_MODEL is configured, auto-scales to it for staged diffs, high-severity deterministic findings, or large diffs (>= OLLAMA_AUTO_DEEP_MIN_LINES lines or >= OLLAMA_AUTO_DEEP_MIN_FILES files).',
         },
         max_chars: {
           type: 'integer',
@@ -662,6 +663,8 @@ export function createQaHandlers(deps) {
     VERIFY_MODEL,
     DEFAULT_NUM_CTX,
     AUTO_DEEP_MIN_LINES,
+    AUTO_DEEP_MIN_FILES,
+    ENFORCE_LLM_REVIEW,
     AGENT_IGNORED_DIRS,
     isBinaryBuffer,
     capToolOutput,
@@ -673,6 +676,7 @@ export function createQaHandlers(deps) {
     stripMarkdownCodeFences,
     validateJsonString,
     execFileAsync,
+    pixelBridge,
   } = deps;
   const effectiveCodeModel = CODE_MODEL || DEFAULT_MODEL;
   const effectiveVerifyModel = VERIFY_MODEL || effectiveCodeModel;
@@ -680,6 +684,9 @@ export function createQaHandlers(deps) {
     Number.isInteger(DEFAULT_NUM_CTX) && DEFAULT_NUM_CTX >= 2048 ? DEFAULT_NUM_CTX : 16384;
   const effectiveAutoDeepMinLines =
     Number.isInteger(AUTO_DEEP_MIN_LINES) && AUTO_DEEP_MIN_LINES >= 20 ? AUTO_DEEP_MIN_LINES : 120;
+  const effectiveAutoDeepMinFiles =
+    Number.isInteger(AUTO_DEEP_MIN_FILES) && AUTO_DEEP_MIN_FILES >= 1 ? AUTO_DEEP_MIN_FILES : 4;
+  const effectiveEnforceLlmReview = Boolean(ENFORCE_LLM_REVIEW);
   const MAX_EXTRACT_CACHE = 40;
   const extractCache = new Map();
 
@@ -1143,15 +1150,20 @@ export function createQaHandlers(deps) {
       let model;
       let useDeep = false;
       let autoDeepEligible = false;
-      if (args.include_llm_review !== false) {
+      const isSubstantialDiff =
+        Boolean(args.staged) ||
+        hasHighDeterministic ||
+        changedLines >= effectiveAutoDeepMinLines ||
+        changedFiles >= effectiveAutoDeepMinFiles;
+      const enforcedLlmReview =
+        args.include_llm_review === false && effectiveEnforceLlmReview && isSubstantialDiff;
+      const shouldRunLlmReview = args.include_llm_review !== false || enforcedLlmReview;
+      if (shouldRunLlmReview) {
         autoDeepEligible =
           Boolean(VERIFY_MODEL) &&
           !args.model &&
           args.deep === undefined &&
-          (Boolean(args.staged) ||
-            hasHighDeterministic ||
-            changedLines >= effectiveAutoDeepMinLines ||
-            changedFiles >= 4);
+          isSubstantialDiff;
         useDeep = args.deep === true || autoDeepEligible;
         model = args.model || (useDeep ? effectiveVerifyModel : effectiveCodeModel);
         const effectiveThink = typeof args.think === 'boolean' ? args.think : (useDeep ? undefined : false);
@@ -1200,7 +1212,26 @@ export function createQaHandlers(deps) {
           return b;
         };
 
-        const data = await runWithRetry(buildBody, safeMaxChars, 'ollama_review_changes');
+        let deepPixelHandle = null;
+        let deepReviewOk = false;
+        if (
+          autoDeepEligible &&
+          model === effectiveVerifyModel &&
+          !args.staged &&
+          pixelBridge &&
+          typeof pixelBridge.onModelActivityStart === 'function'
+        ) {
+          deepPixelHandle = await pixelBridge.onModelActivityStart(model, 'ollama_review_changes', args);
+        }
+        let data;
+        try {
+          data = await runWithRetry(buildBody, safeMaxChars, 'ollama_review_changes');
+          deepReviewOk = true;
+        } finally {
+          if (deepPixelHandle && typeof pixelBridge.onToolEnd === 'function') {
+            await pixelBridge.onToolEnd(deepPixelHandle, deepReviewOk);
+          }
+        }
         const cleaned = stripMarkdownCodeFences(data.response ?? '');
         const check = validateJsonString(cleaned);
         llmReview = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
@@ -1214,6 +1245,7 @@ export function createQaHandlers(deps) {
         changed_files: changedFiles,
         changed_lines: changedLines,
         ...(model ? { model, deep: useDeep, auto_deep: autoDeepEligible } : {}),
+        ...(enforcedLlmReview ? { enforced_llm_review: true } : {}),
         deterministic_findings: deterministicFindings,
         ...(llmReview !== undefined ? { llm_review: llmReview } : {}),
       };

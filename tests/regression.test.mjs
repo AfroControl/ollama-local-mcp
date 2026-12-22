@@ -256,4 +256,83 @@ test('ollama-local-mcp v1.8.0 regression suite', { timeout: 300000 }, async (t) 
       await customClient.close();
     }
   });
+
+  await t.test('8. core,agent,qa,fs exposes 20 tools and OLLAMA_ENFORCE_LLM_REVIEW forces 14B review on 2-file diff', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+
+    const repoDir = path.join(tmpDir, 'review-repo');
+    await fs.mkdir(repoDir, { recursive: true });
+    await execFileAsync('git', ['init'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+    await fs.writeFile(path.join(repoDir, 'a.js'), 'export function add(a, b) {\n  return a + b;\n}\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'b.js'), 'export function sub(a, b) {\n  return a - b;\n}\n', 'utf8');
+    await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    await fs.writeFile(path.join(repoDir, 'a.js'), 'export function add(a, b) {\n  return Number(a) + Number(b);\n}\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'b.js'), 'export function sub(a, b) {\n  return Number(a) - Number(b);\n}\n', 'utf8');
+
+    const enforceClient = new McpStdioClient({
+      OLLAMA_HOST: process.env.OLLAMA_HOST || 'http://localhost:11434',
+      OLLAMA_TOOL_GROUPS: 'core,agent,qa,fs',
+      OLLAMA_ALLOW_RUN: 'true',
+      OLLAMA_ALLOW_WRITE: 'true',
+      OLLAMA_ALLOWED_ROOTS: `${REPO_DIR}${path.delimiter}${tmpDir}`,
+      OLLAMA_DEFAULT_MODEL: 'gemma4:e4b',
+      OLLAMA_CODE_MODEL: 'qwen2.5-coder:7b',
+      OLLAMA_VISION_MODEL: 'gemma4:e4b',
+      OLLAMA_VERIFY_MODEL: 'qwen2.5-coder:14b',
+      OLLAMA_EMBED_MODEL: 'nomic-embed-text',
+      OLLAMA_DEFAULT_NUM_CTX: '4096',
+      OLLAMA_AUTO_DEEP_MIN_LINES: '60',
+      OLLAMA_AUTO_DEEP_MIN_FILES: '2',
+      OLLAMA_ENFORCE_LLM_REVIEW: 'true',
+      OLLAMA_KEEP_ALIVE: '10m',
+      OLLAMA_REQUEST_TIMEOUT_MS: '600000',
+      OLLAMA_LOG_ENABLED: 'false',
+      OLLAMA_STATS_FILE: path.join(tmpDir, 'enforce-stats.json'),
+      OLLAMA_LOG_FILE: path.join(tmpDir, 'enforce-activity.jsonl'),
+      OLLAMA_INDEX_DIR: path.join(tmpDir, 'enforce-indexes'),
+      OLLAMA_PIXEL_AGENTS: 'false',
+    });
+    try {
+      await enforceClient.initialize();
+      const list = await enforceClient.request('tools/list');
+      const names = list.tools.map((tool) => tool.name);
+      assert.equal(names.length, 20, `Expected 20 tools, got ${names.length}: ${names.join(', ')}`);
+      assert.ok(names.includes('ollama_fs_batch'), 'Expected ollama_fs_batch');
+      assert.ok(names.includes('ollama_scaffold'), 'Expected ollama_scaffold');
+
+      const statusRes = await enforceClient.callTool('ollama_status', {});
+      assert.equal(statusRes.isError ?? false, false, statusRes.content?.[0]?.text);
+      const status = JSON.parse(statusRes.content[0].text);
+      assert.equal(status.autoDeepMinLines, 60);
+      assert.equal(status.autoDeepMinFiles, 2);
+      assert.equal(status.enforceLlmReview, true);
+      assert.equal(status.enabledToolsCount, 20);
+
+      const reviewRes = await enforceClient.callTool(
+        'ollama_review_changes',
+        {
+          repo_path: repoDir,
+          include_llm_review: false,
+          num_ctx: 4096,
+          think: false,
+        },
+        240000
+      );
+      assert.equal(reviewRes.isError ?? false, false, reviewRes.content?.[0]?.text);
+      const payload = JSON.parse(reviewRes.content[0].text);
+      assert.equal(payload.enforced_llm_review, true);
+      assert.equal(payload.auto_deep, true);
+      assert.equal(payload.deep, true);
+      assert.equal(payload.model, 'qwen2.5-coder:14b');
+      assert.ok(payload.llm_review !== undefined, 'Expected llm_review to be populated');
+    } finally {
+      await enforceClient.close();
+    }
+  });
 });

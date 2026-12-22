@@ -11,6 +11,7 @@ import { buildAdvancedToolSchemas, createAdvancedHandlers } from './advanced-too
 import { BUTLER_TOOLS, createButlerHandlers } from './butler-tools.mjs';
 import {
   AGENT_IGNORED_DIRS,
+  AUTO_DEEP_MIN_FILES,
   AUTO_DEEP_MIN_LINES,
   CODE_MODEL,
   DEFAULT_EMBED_MODEL,
@@ -19,6 +20,7 @@ import {
   DEFAULT_NUM_CTX,
   ENABLED_GROUPS,
   ENABLED_TOOL_NAMES,
+  ENFORCE_LLM_REVIEW,
   LOG_FILE,
   OLLAMA_HOST,
   OLLAMA_PROGRESS_INTERVAL_MS,
@@ -91,6 +93,8 @@ const coreHandlers = createCoreHandlers({
   DEFAULT_NUM_CTX,
   OLLAMA_REQUEST_TIMEOUT_MS,
   AUTO_DEEP_MIN_LINES,
+  AUTO_DEEP_MIN_FILES,
+  ENFORCE_LLM_REVIEW,
   STATS_FILE,
   LOG_FILE,
   ENABLED_GROUPS,
@@ -139,6 +143,8 @@ const qaHandlers = createQaHandlers({
   VERIFY_MODEL,
   DEFAULT_NUM_CTX,
   AUTO_DEEP_MIN_LINES,
+  AUTO_DEEP_MIN_FILES,
+  ENFORCE_LLM_REVIEW,
   AGENT_IGNORED_DIRS,
   isBinaryBuffer,
   capToolOutput,
@@ -150,6 +156,7 @@ const qaHandlers = createQaHandlers({
   stripMarkdownCodeFences,
   validateJsonString,
   execFileAsync,
+  pixelBridge,
 });
 
 const advancedHandlers = createAdvancedHandlers({
