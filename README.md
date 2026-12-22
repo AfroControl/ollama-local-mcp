@@ -167,7 +167,11 @@ Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Default model tag for `ollama_embed` and `ollama_semantic_search`. |
 | `OLLAMA_DEFAULT_NUM_CTX` | `16384` | Default `num_ctx` window (`2048..131072`). Set to `8192` on 4–6 GB VRAM laptops for faster GPU execution. |
 | `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Native `http`/`https` request timeout in ms (`15000..1800000`) for inference endpoints (avoids `undici` 300s `UND_ERR_HEADERS_TIMEOUT`). |
+| `OLLAMA_FAST_TIMEOUT_MS` | `15000` | Timeout in ms (`1000..120000`) for fast metadata endpoints (`/api/version`, `/api/ps`, `/api/tags`). |
+| `OLLAMA_PROGRESS_INTERVAL_MS` | `10000` | Interval in ms (`1000..60000`) between MCP `notifications/progress` heartbeats during long local calls. |
 | `OLLAMA_AUTO_DEEP_MIN_LINES` | `120` | Changed-line threshold (`20..2000`) at which `ollama_review_changes` auto-escalates to `OLLAMA_VERIFY_MODEL`. |
+| `OLLAMA_AUTO_DEEP_MIN_FILES` | `4` | Changed-file threshold (`1..50`) at which `ollama_review_changes` auto-escalates to `OLLAMA_VERIFY_MODEL`. |
+| `OLLAMA_ENFORCE_LLM_REVIEW` | `false` | When `true` (or `1`), overrides `include_llm_review: false` on staged, high-severity, or substantial diffs in `ollama_review_changes`. |
 | `OLLAMA_KEEP_ALIVE` | *(Ollama default)* | Optional default `keep_alive` (e.g. `30m`) sent when a call omits it, preventing frequent reloads. |
 | `OLLAMA_INDEX_DIR` | `~/.cache/ollama-local-mcp/indexes` | Directory where `ollama_semantic_search` stores incremental vector indexes (outside git repos). |
 | `OLLAMA_STATS_FILE` | `<repo_dir>/stats.json` | Path for cumulative JSON counters. |

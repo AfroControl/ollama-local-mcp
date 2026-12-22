@@ -9,6 +9,10 @@
         "OLLAMA_HOST": "http://localhost:11434",
         "OLLAMA_DEFAULT_MODEL": "gemma4:e4b",
         "OLLAMA_EMBED_MODEL": "nomic-embed-text",
+        "OLLAMA_DEFAULT_NUM_CTX": "8192",
+        "OLLAMA_KEEP_ALIVE": "30m",
+        "OLLAMA_REQUEST_TIMEOUT_MS": "600000",
+        "OLLAMA_TOOL_GROUPS": "core,agent,qa",
         "OLLAMA_ALLOW_WRITE": "false",
         "OLLAMA_ALLOW_RUN": "false"
       }
