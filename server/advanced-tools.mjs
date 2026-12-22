@@ -1,6 +1,6 @@
 /**
- * Advanced local-AI workflow tools for ollama-local MCP server (v1.7.0):
- *  - ollama_semantic_search  (incremental local vector search using nomic-embed-text)
+ * Advanced local-AI workflow tools for ollama-local MCP server (v1.8.0):
+ *  - ollama_semantic_search  (incremental local vector search using OLLAMA_EMBED_MODEL)
  *  - ollama_visual_audit     (structured UI/screenshot audit using vision model)
  *  - ollama_generate_tests   (local unit-test generation + optional dry_run:false run/fix loop)
  *  - ollama_release_notes    (git log/diff -> Keep-a-Changelog Markdown notes)
@@ -129,11 +129,15 @@ export function summarizeAdvancedInput(toolName, args = {}) {
   }
 }
 
-export const ADVANCED_TOOLS = [
+export function buildAdvancedToolSchemas(config = {}) {
+  const embedModel = config.DEFAULT_EMBED_MODEL || 'OLLAMA_EMBED_MODEL';
+  const visionModel = config.VISION_MODEL || 'OLLAMA_VISION_MODEL';
+
+  return [
   {
     name: 'ollama_semantic_search',
     description:
-      'Incremental local semantic code/doc search powered by embeddings (defaults to OLLAMA_EMBED_MODEL / nomic-embed-text). Indexes files by mtime/size outside the repo and returns top-K file:Lstart-Lend matches with snippets.',
+      `Incremental local semantic code/doc search powered by embeddings (defaults to ${embedModel}). Indexes files by mtime/size outside the repo and returns top-K file:Lstart-Lend matches with snippets.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -190,7 +194,7 @@ export const ADVANCED_TOOLS = [
   {
     name: 'ollama_visual_audit',
     description:
-      'Audit 1..4 UI screenshots or previews locally using the vision model (defaults to OLLAMA_VISION_MODEL / gemma4:e4b) and return structured JSON findings (score, strengths, severity-ranked issues, suggestions).',
+      `Audit 1..4 UI screenshots or previews locally using the vision model (defaults to ${visionModel}) and return structured JSON findings (score, strengths, severity-ranked issues, suggestions).`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -240,7 +244,7 @@ export const ADVANCED_TOOLS = [
   {
     name: 'ollama_generate_tests',
     description:
-      'Generate unit tests locally for a source file (defaults to OLLAMA_CODE_MODEL). Defaults to dry_run: true; when dry_run: false (requires OLLAMA_ALLOW_WRITE=true), writes output_file and optionally runs tests via ollama_run_and_triage (requires OLLAMA_ALLOW_RUN=true) with up to 2 local fix attempts.',
+      'Generate unit tests locally for a source file (defaults to OLLAMA_VERIFY_MODEL when deep/configured, else OLLAMA_CODE_MODEL). Defaults to dry_run: true; when dry_run: false (requires OLLAMA_ALLOW_WRITE=true), writes output_file and optionally runs tests via ollama_run_and_triage (requires OLLAMA_ALLOW_RUN=true) with up to 2 local fix attempts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -293,9 +297,14 @@ export const ADVANCED_TOOLS = [
           type: 'integer',
           description: 'Local fix-and-rerun iterations on test failure (default: 1, clamped to 0..2).',
         },
+        deep: {
+          type: 'boolean',
+          description:
+            'Use OLLAMA_VERIFY_MODEL (e.g. 14B) for higher-accuracy test generation (defaults to true when OLLAMA_VERIFY_MODEL is configured).',
+        },
         model: {
           type: 'string',
-          description: 'Optional Ollama model override (defaults to OLLAMA_CODE_MODEL).',
+          description: 'Optional Ollama model override (defaults to OLLAMA_VERIFY_MODEL when deep, else OLLAMA_CODE_MODEL).',
         },
         think: {
           type: 'boolean',
@@ -343,7 +352,7 @@ export const ADVANCED_TOOLS = [
         },
         version: {
           type: 'string',
-          description: 'Optional release version heading (e.g. "v1.7.0").',
+          description: 'Optional release version heading (e.g. "v1.8.0").',
         },
         language: {
           type: 'string',
@@ -378,7 +387,10 @@ export const ADVANCED_TOOLS = [
       additionalProperties: false,
     },
   },
-];
+  ];
+}
+
+export const ADVANCED_TOOLS = buildAdvancedToolSchemas();
 
 function getIndexBaseDir() {
   if (process.env.OLLAMA_INDEX_DIR && process.env.OLLAMA_INDEX_DIR.trim()) {
@@ -901,9 +913,10 @@ export function createAdvancedHandlers(deps) {
       }
 
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
-      const safeMaxChars = Math.max(8000, Math.floor(effectiveNumCtx * 1.35));
+      const safeMaxChars = Math.max(6000, Math.floor(effectiveNumCtx * 1.25));
       const framework = args.framework || inferTestFramework(sourceReal);
-      const model = args.model || effectiveCodeModel;
+      const useDeep = typeof args.deep === 'boolean' ? args.deep : Boolean(VERIFY_MODEL);
+      const model = args.model || (useDeep ? effectiveVerifyModel : effectiveCodeModel);
       const options = buildOptions({
         ...args,
         num_ctx: effectiveNumCtx,
@@ -953,6 +966,7 @@ export function createAdvancedHandlers(deps) {
                 {
                   dry_run: true,
                   model,
+                  deep: useDeep,
                   framework,
                   source_file: sourceReal,
                   ...(args.output_file ? { output_file: args.output_file } : {}),
@@ -982,6 +996,7 @@ export function createAdvancedHandlers(deps) {
                   ok: true,
                   dry_run: false,
                   model,
+                  deep: useDeep,
                   framework,
                   output_file: outPath,
                   lines: testCode.split('\n').length,
@@ -1060,6 +1075,7 @@ export function createAdvancedHandlers(deps) {
                 ok: Boolean(lastRun?.ok),
                 dry_run: false,
                 model,
+                deep: useDeep,
                 framework,
                 output_file: outPath,
                 attempts,
@@ -1127,7 +1143,7 @@ export function createAdvancedHandlers(deps) {
       }
 
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
-      const safeMaxChars = Math.max(8000, Math.floor(effectiveNumCtx * 1.35));
+      const safeMaxChars = Math.max(6000, Math.floor(effectiveNumCtx * 1.25));
       const model = args.model || (args.deep ? effectiveVerifyModel : effectiveCodeModel);
       const language = typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'English';
       const versionHeader =

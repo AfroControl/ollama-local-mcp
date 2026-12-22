@@ -4,48 +4,42 @@ Zero-dependency **stdio MCP server** (`Node.js >= 18`) that turns a local [Ollam
 
 Instead of spending cloud tokens reading huge build logs, large git diffs, full directory trees, screenshots, batch triage lists, i18n locale files, or multi-step read-only repo searches, your primary agent delegates those auxiliary tasks to a local model and keeps the cloud context focused on architecture, edits, and complex reasoning.
 
-## Features — 24 MCP Tools in 5 Configurable Groups (`v1.7.0`)
+## Features — 24 MCP Tools in 6 Configurable Groups (`v1.8.0`)
 
-Filter exposed tools via `OLLAMA_TOOL_GROUPS` (e.g. `core,agent,qa`) to keep cloud context lean. By default, all 5 groups are enabled.
+Filter exposed tools via `OLLAMA_TOOL_GROUPS` (lean recommended default from `npm run setup`: `core,agent,qa` = **18 tools**) to keep cloud context light. Leaving `OLLAMA_TOOL_GROUPS` unset or set to `all` enables all 24 tools.
 
-### `core` (11)
+### `core` (8)
 
-- **`ollama_status`** — Check server reachability, Ollama version, whether `OLLAMA_DEFAULT_MODEL` is installed, loaded VRAM (`/api/ps`), and active `enabledToolGroups` / `enabledToolsCount`.
+- **`ollama_status`** — Check server reachability, Ollama version, whether `OLLAMA_DEFAULT_MODEL` is installed, loaded VRAM (`/api/ps`), `requestTimeoutMs`, `autoDeepMinLines`, and active `enabledToolGroups` / `enabledToolsCount`.
 - **`ollama_list_models`** — List all locally installed Ollama models with size and quantization details.
 - **`ollama_generate`** — Single-prompt text/multimodal generation (`input_file`, `output_file`, `image_paths`, `think`, `num_ctx`, `keep_alive`, `format`, `validate_json`, and local second-pass `verify` / `verify_model`).
-- **`ollama_chat`** — Multi-turn chat completion (supports per-message `image_paths`, `format`, `think`, `num_ctx`, `keep_alive`).
 - **`ollama_classify`** — Ultra-low-token deterministic classification (`yes_no`, `score`, `label`) supporting inline text, `input_file`, and `image_paths`.
 - **`ollama_batch_classify`** — Sequential batch classification/scoring across multiple items in one MCP call, returning an aggregate summary (or saving full results to `output_file`).
 - **`ollama_summarize_log`** — Smart deterministic log trimming + structured JSON error report (`has_error`, `severity`, `primary_error`, `locations`, `summary`, `suggested_next_step`).
-- **`ollama_git_diff`** — Safe `execFile`-based local `git diff` reader (no shell) for `summary`, `commit_message`, or `review_risks` (zero LLM tokens on empty diffs).
 - **`ollama_unload`** — Unload one or all loaded models from RAM/VRAM (`keep_alive: 0`).
 - **`ollama_stats`** — Read or reset cumulative local token usage (`stats.json`), see `today`'s UTC summary, and inspect or clear the chronological per-call log (`activity.jsonl` via `recent` / `clear_log`).
-- **`ollama_embed`** — Generate local vector embeddings via `/api/embed` (defaults to `nomic-embed-text`).
 
 ### `agent` (4)
 
-- **`ollama_agent`** — Safe, read-only multi-step local tool-calling agent strictly confined to `root_dir` (`list_files`, `read_file`, `search_text`, `git_status`, `git_diff`), with `max_steps` (1–12), optional `role: "general" | "code"` (includes raw-JSON / `<tool_call>` fallback parsing), `include_trace`, and `output_file`.
+- **`ollama_agent`** — Safe, read-only multi-step local tool-calling agent strictly confined to `root_dir` (`list_files`, `read_file`, `search_text`, `git_status`, `git_diff`), with `max_steps` (1–12), optional `role: "general" | "code" | "verify"` (includes raw-JSON / `<tool_call>` fallback parsing), `include_trace`, and `output_file`.
 - **`ollama_repo_map`** — Compact deterministic code map (files, line counts, classes/functions/exports, optional imports) inside `root_dir` at 0 LLM tokens, with per-file `(path, mtime, size)` symbol caching (`cache_hits`) and optional local summary (`summarize: true`).
-- **`ollama_extract`** — Surgical question-answering and line-cited excerpt extraction over 1..10 large local files without bloating cloud context, with in-memory LRU caching (`bypass_cache: true` to force re-read) and anti-repetition tuning.
+- **`ollama_extract`** — Surgical question-answering and line-cited excerpt extraction over 1..10 large local files without bloating cloud context, with in-memory LRU caching (`bypass_cache: true` to force re-read), `ENOENT` similar-file suggestions, optional `deep: true` (`OLLAMA_VERIFY_MODEL`), and anti-repetition tuning.
 - **`ollama_semantic_search`** — Incremental local vector search powered by embeddings (`OLLAMA_EMBED_MODEL`, e.g. `nomic-embed-text`). Stores indexes outside the repo (`~/.cache/ollama-local-mcp/indexes/` or `OLLAMA_INDEX_DIR`), re-embeds only changed files by `mtime`/`size`, and returns top-K `file:Lstart-Lend` matches with snippets.
-
-### `fs` (2)
-
-- **`ollama_fs_batch`** — Safe batch `mkdir` / `move` / `copy` strictly confined to `root_dir` (`dry_run: true` by default, no deletes, no overwrites unless `overwrite: true`, chained ops supported, optional `use_git_mv`, and 0-token `check_references`). Requires `OLLAMA_ALLOW_WRITE=true` when `dry_run: false`.
-- **`ollama_scaffold`** — Create folder structures and static or locally generated boilerplate files inside `root_dir` (`dry_run: true` by default, optional `context_files` and `instructions`). Requires `OLLAMA_ALLOW_WRITE=true` when `dry_run: false`.
-
-### `i18n` (1)
-
-- **`ollama_i18n_translate`** — Batch translate Android `strings.xml` or JSON locale files locally, preserving `translatable="false"` and already-translated keys (`existing_target_file`), and deterministically validating placeholders (`%1$s`, `%2$d`, `{name}`, `{{var}}`).
 
 ### `qa` (6)
 
 - **`ollama_sanitize`** — Deterministically redact secrets and PII (`emails`, `home_paths`, `api_keys`, `jwt`, `private_keys`, non-loopback `ips`, `phones`, plus `custom_terms`) at 0 LLM tokens, with optional local `use_llm_audit: true` pass.
-- **`ollama_run_and_triage`** — Allowlisted build/test/lint runner via `execFile` (no shell). Returns compact status at 0 LLM tokens on pass; auto-triages log locally into JSON on failure. Requires `OLLAMA_ALLOW_RUN=true`.
-- **`ollama_review_changes`** — Pre-commit / pre-PR git diff audit combining 0-token deterministic checks (debug prints, `TODO`/`FIXME`, potential secrets/home paths) with optional local LLM risk review (`deep: true` routes to `OLLAMA_VERIFY_MODEL`).
+- **`ollama_run_and_triage`** — Allowlisted build/test/lint runner via `execFile` (no shell, auto-360s timeout for heavy release/build tasks, max `900s`). Returns compact status at 0 LLM tokens on pass; immediate deterministic triage on timeout; auto-triages log locally into JSON on failure (`deep: true` uses `OLLAMA_VERIFY_MODEL`). Requires `OLLAMA_ALLOW_RUN=true`.
+- **`ollama_review_changes`** — Pre-commit / pre-PR git diff audit combining 0-token deterministic checks (debug prints, `TODO`/`FIXME`, potential secrets/home paths) with optional local LLM risk review (auto-escalates to `OLLAMA_VERIFY_MODEL` on `staged: true`, high-severity findings, or diffs `>= OLLAMA_AUTO_DEEP_MIN_LINES` / `>= 4` files; override with `deep: true/false`).
 - **`ollama_visual_audit`** — Audit 1..4 UI screenshots or previews locally using `OLLAMA_VISION_MODEL` and return structured JSON findings (`overall_score`, `summary`, `strengths`, severity-ranked `issues`, and `suggestions`).
-- **`ollama_generate_tests`** — Generate unit tests locally for a source file (`dry_run: true` by default). With `dry_run: false` (requires `OLLAMA_ALLOW_WRITE=true`) writes `output_file`, and with `run_after: true` (requires `OLLAMA_ALLOW_RUN=true`) executes tests via `ollama_run_and_triage` with up to 2 local fix attempts.
+- **`ollama_generate_tests`** — Generate unit tests locally for a source file (defaults to `OLLAMA_VERIFY_MODEL` when configured, else `OLLAMA_CODE_MODEL`; `dry_run: true` by default). With `dry_run: false` (requires `OLLAMA_ALLOW_WRITE=true`) writes `output_file`, and with `run_after: true` (requires `OLLAMA_ALLOW_RUN=true`) executes tests via `ollama_run_and_triage` with up to 2 local fix attempts.
 - **`ollama_release_notes`** — Generate Keep-a-Changelog Markdown release notes locally from `git log` and `git diff --stat` (`deep: true` uses `OLLAMA_VERIFY_MODEL`).
+
+### Opt-in Groups (`fs`, `i18n`, `extra`)
+
+- **`fs` (2):** `ollama_fs_batch` (safe batch `mkdir`/`move`/`copy`, `dry_run: true` default) and `ollama_scaffold` (boilerplate generation, `dry_run: true` default). Requires `OLLAMA_ALLOW_WRITE=true` when `dry_run: false`.
+- **`i18n` (1):** `ollama_i18n_translate` (batch translate Android `strings.xml` or JSON locales with placeholder validation).
+- **`extra` (3):** `ollama_chat` (raw multi-turn chat), `ollama_embed` (raw embedding vectors), and `ollama_git_diff` (raw diff summary/commit message). Enable via `OLLAMA_TOOL_GROUPS=core,agent,qa,fs,i18n,extra` or `all`.
 
 ## Quick Start (`setup` / `doctor` CLI)
 
@@ -169,15 +163,17 @@ Copy the server block from [`mcp_config.example.json`](./mcp_config.example.json
 | `OLLAMA_DEFAULT_MODEL` | `gemma4:e4b` | Default model tag for general tasks, triage, i18n, sanitization, and `ollama_agent` (`role: "general"`). |
 | `OLLAMA_CODE_MODEL` | *(fallback: `OLLAMA_DEFAULT_MODEL`)* | Optional specialized coding model for `ollama_extract`, `ollama_review_changes`, `ollama_run_and_triage`, `ollama_scaffold`, `ollama_git_diff`, `ollama_summarize_log`, `ollama_repo_map`, `ollama_generate_tests`, `ollama_release_notes`, and `ollama_agent` (`role: "code"`). |
 | `OLLAMA_VISION_MODEL` | *(fallback: `OLLAMA_DEFAULT_MODEL`)* | Optional multimodal model for `ollama_visual_audit` and any call with `image_paths`. |
-| `OLLAMA_VERIFY_MODEL` | *(fallback: `OLLAMA_DEFAULT_MODEL`)* | Optional larger audit model for `ollama_generate` (`verify: true`), `ollama_review_changes` (`deep: true`), and `ollama_release_notes` (`deep: true`). |
+| `OLLAMA_VERIFY_MODEL` | *(fallback: `OLLAMA_DEFAULT_MODEL`)* | Optional larger audit model auto-used by `ollama_generate_tests` (default `deep: true`) and `ollama_review_changes` (staged, high-severity, or large diffs), and explicitly via `deep: true` (`ollama_extract`, `ollama_release_notes`, `ollama_run_and_triage`), `role: "verify"` (`ollama_agent`), or `verify: true` (`ollama_generate`). |
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Default model tag for `ollama_embed` and `ollama_semantic_search`. |
 | `OLLAMA_DEFAULT_NUM_CTX` | `16384` | Default `num_ctx` window (`2048..131072`). Set to `8192` on 4–6 GB VRAM laptops for faster GPU execution. |
+| `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Native `http`/`https` request timeout in ms (`15000..1800000`) for inference endpoints (avoids `undici` 300s `UND_ERR_HEADERS_TIMEOUT`). |
+| `OLLAMA_AUTO_DEEP_MIN_LINES` | `120` | Changed-line threshold (`20..2000`) at which `ollama_review_changes` auto-escalates to `OLLAMA_VERIFY_MODEL`. |
 | `OLLAMA_KEEP_ALIVE` | *(Ollama default)* | Optional default `keep_alive` (e.g. `30m`) sent when a call omits it, preventing frequent reloads. |
 | `OLLAMA_INDEX_DIR` | `~/.cache/ollama-local-mcp/indexes` | Directory where `ollama_semantic_search` stores incremental vector indexes (outside git repos). |
 | `OLLAMA_STATS_FILE` | `<repo_dir>/stats.json` | Path for cumulative JSON counters. |
 | `OLLAMA_LOG_FILE` | `<repo_dir>/activity.jsonl` | Path for append-only per-call JSONL activity log. |
 | `OLLAMA_LOG_ENABLED` | `true` | Set to `false` or `0` to disable per-call JSONL logging. |
-| `OLLAMA_TOOL_GROUPS` | `all` | Optional comma-separated filter (`core`, `agent`, `fs`, `i18n`, `qa`). |
+| `OLLAMA_TOOL_GROUPS` | `all` *(setup emits `core,agent,qa`)* | Optional comma-separated filter (`core`, `agent`, `qa`, `fs`, `i18n`, `extra`). |
 | `OLLAMA_ALLOW_WRITE` | `false` | Set to `true` (or `1`) to enable `dry_run: false` in `ollama_fs_batch`, `ollama_scaffold`, and `ollama_generate_tests`. |
 | `OLLAMA_ALLOW_RUN` | `false` | Set to `true` (or `1`) to enable `ollama_run_and_triage` (and `run_after: true` in `ollama_generate_tests`). |
 | `OLLAMA_EXTRA_COMMANDS` | *(empty)* | Optional comma-separated extra allowlisted command names for `ollama_run_and_triage`. |
@@ -218,7 +214,7 @@ See [`tests/smoke-checklist.md`](./tests/smoke-checklist.md) for the smoke test 
 
 ## Status & Contributing
 
-This is an early community-facing release (`v1.7.0`) benchmarked on a single laptop (i7-11th Gen, 32 GB RAM, RTX 3050 4 GB VRAM) with `gemma4:e4b`, `qwen2.5-coder:7b`/`14b`, and `nomic-embed-text`. Feedback, hardware compatibility reports, model recommendations for different RAM/VRAM tiers, and PRs are very welcome!
+This is an early community-facing release (`v1.8.0`) benchmarked on a single laptop (i7-11th Gen, 32 GB RAM, RTX 3050 4 GB VRAM) with `gemma4:e4b`, `qwen2.5-coder:7b`/`14b`, and `nomic-embed-text`. Feedback, hardware compatibility reports, model recommendations for different RAM/VRAM tiers, and PRs are very welcome!
 
 ## License
 

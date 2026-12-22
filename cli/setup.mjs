@@ -251,7 +251,8 @@ async function main() {
     env.OLLAMA_DEFAULT_NUM_CTX = '8192';
     env.OLLAMA_KEEP_ALIVE = '30m';
   }
-  if (opts.groups) env.OLLAMA_TOOL_GROUPS = opts.groups;
+  env.OLLAMA_REQUEST_TIMEOUT_MS = '600000';
+  env.OLLAMA_TOOL_GROUPS = opts.groups || 'core,agent,qa';
 
   const mcpConfig = {
     mcpServers: {
@@ -296,7 +297,7 @@ async function main() {
     return;
   }
 
-  console.log('ollama-local-mcp Setup & Doctor (v1.7.0)');
+  console.log('ollama-local-mcp Setup & Doctor (v1.8.0)');
   console.log('----------------------------------------');
   console.log(`Node.js:  ${nodeVersion} (${nodeMajor >= 18 ? 'OK' : 'UPGRADE TO >=18!'}) — ${nodePath}`);
   if (usesVersionManager) {

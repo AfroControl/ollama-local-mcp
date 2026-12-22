@@ -1,5 +1,5 @@
 /**
- * QA, surgical extraction, and safe verification-triage tools for ollama-local MCP server (v1.6.0):
+ * QA, surgical extraction, and safe verification-triage tools for ollama-local MCP server (v1.8.0):
  *  - ollama_run_and_triage  (allowlisted execFile build/test/lint runner + auto log triage on failure)
  *  - ollama_extract         (line-cited Q&A extraction over large files without bloating cloud context)
  *  - ollama_review_changes  (pre-commit/PR git diff audit: 0-token checks + optional local LLM review)
@@ -133,7 +133,11 @@ export const QA_TOOLS = [
         },
         timeout_sec: {
           type: 'integer',
-          description: 'Timeout in seconds (default: 180, clamped to 5..600).',
+          description: 'Timeout in seconds (default: 180, or 360 for heavy release/build tasks; clamped to 5..900).',
+        },
+        deep: {
+          type: 'boolean',
+          description: 'Use OLLAMA_VERIFY_MODEL for deeper triage of complex build/test failures (default: false).',
         },
         focus: {
           type: 'string',
@@ -200,6 +204,10 @@ export const QA_TOOLS = [
           type: 'boolean',
           description: 'Skip in-memory extraction cache for unchanged files (default: false).',
         },
+        deep: {
+          type: 'boolean',
+          description: 'Use OLLAMA_VERIFY_MODEL (e.g. 14B) for complex multi-file architectural extraction (default: false).',
+        },
         model: {
           type: 'string',
           description: 'Optional Ollama model tag.',
@@ -246,7 +254,8 @@ export const QA_TOOLS = [
         },
         deep: {
           type: 'boolean',
-          description: 'Use OLLAMA_VERIFY_MODEL (e.g. a larger 14B model) for a deeper local risk review (default: false).',
+          description:
+            'Use OLLAMA_VERIFY_MODEL (e.g. 14B) for a deeper local risk review. When omitted and OLLAMA_VERIFY_MODEL is configured, auto-scales to it for staged diffs, high-severity deterministic findings, or large diffs (>= OLLAMA_AUTO_DEEP_MIN_LINES lines or >= 4 files).',
         },
         max_chars: {
           type: 'integer',
@@ -533,16 +542,132 @@ function scanDiffDeterministically(rawDiff, maxFindings = 40) {
   return findings;
 }
 
+function countDiffMetrics(rawDiff) {
+  let changedFiles = 0;
+  let changedLines = 0;
+  for (const line of String(rawDiff || '').split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      changedFiles += 1;
+    } else if (
+      (line.startsWith('+') && !line.startsWith('+++')) ||
+      (line.startsWith('-') && !line.startsWith('---'))
+    ) {
+      changedLines += 1;
+    }
+  }
+  return { changedFiles, changedLines };
+}
+
+async function resolveNearestExistingDir(targetPath) {
+  let dir = path.dirname(path.resolve(targetPath));
+  const allowedRoots = parseAllowedRoots();
+  for (let i = 0; i < 12; i += 1) {
+    try {
+      const st = await fs.stat(dir);
+      if (st.isDirectory()) {
+        if (allowedRoots.length > 0) {
+          const dirReal = await fs.realpath(dir).catch(() => dir);
+          const inAllowed = allowedRoots.some((ar) => dirReal === ar || dirReal.startsWith(ar + path.sep));
+          if (!inAllowed) return null;
+        }
+        return dir;
+      }
+    } catch {
+      // Keep walking upward
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+async function findSimilarFiles(searchRoot, missingInput, ignoredDirs, maxResults = 5) {
+  if (!searchRoot) return [];
+  let rootReal;
+  try {
+    rootReal = await fs.realpath(searchRoot);
+  } catch {
+    return [];
+  }
+
+  const baseName = path.basename(missingInput).toLowerCase();
+  const ext = path.extname(baseName);
+  const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+  const tokens = stem
+    .split(/[^a-z0-9]+/i)
+    .map((t) => t.toLowerCase())
+    .filter((t) => t.length >= 3);
+
+  const candidates = [];
+  const queue = [{ dir: rootReal, depth: 0 }];
+  let visited = 0;
+  const maxDepth = 8;
+  const maxVisited = 2500;
+  const ignored = ignoredDirs instanceof Set ? ignoredDirs : new Set(['.git', 'node_modules', 'build', '.gradle', 'dist']);
+
+  while (queue.length > 0 && visited < maxVisited) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited > maxVisited) break;
+      if (entry.isDirectory()) {
+        if (depth < maxDepth && !ignored.has(entry.name)) {
+          queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+        }
+        continue;
+      }
+      if (!entry.isFile()) continue;
+
+      const candName = entry.name.toLowerCase();
+      const candExt = path.extname(candName);
+      const candStem = candExt ? candName.slice(0, -candExt.length) : candName;
+      let score = 0;
+
+      if (candName === baseName) score += 100;
+      else if (candStem === stem) score += 80;
+      else if (stem.length >= 4 && (candStem.includes(stem) || stem.includes(candStem))) score += 50;
+
+      if (tokens.length > 0) {
+        let tokenHits = 0;
+        for (const tok of tokens) {
+          if (candStem.includes(tok)) tokenHits += 1;
+        }
+        score += tokenHits * 12;
+      }
+
+      if (ext && candExt === ext && score > 0) score += 5;
+
+      if (score >= 15) {
+        const rel = path.relative(rootReal, path.join(dir, entry.name)).replace(/\\/g, '/');
+        candidates.push({ rel, score });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.rel.length - b.rel.length);
+  return candidates.slice(0, maxResults).map((c) => c.rel);
+}
+
 export function createQaHandlers(deps) {
   const {
     DEFAULT_MODEL,
     CODE_MODEL,
     VERIFY_MODEL,
     DEFAULT_NUM_CTX,
+    AUTO_DEEP_MIN_LINES,
+    AGENT_IGNORED_DIRS,
     isBinaryBuffer,
     capToolOutput,
     trimLogDeterministically,
     runGenerateRaw,
+    runGenerateWithContextRetry,
     buildOptions,
     applyCommonTopLevel,
     stripMarkdownCodeFences,
@@ -553,20 +678,15 @@ export function createQaHandlers(deps) {
   const effectiveVerifyModel = VERIFY_MODEL || effectiveCodeModel;
   const effectiveDefaultNumCtx =
     Number.isInteger(DEFAULT_NUM_CTX) && DEFAULT_NUM_CTX >= 2048 ? DEFAULT_NUM_CTX : 16384;
+  const effectiveAutoDeepMinLines =
+    Number.isInteger(AUTO_DEEP_MIN_LINES) && AUTO_DEEP_MIN_LINES >= 20 ? AUTO_DEEP_MIN_LINES : 120;
   const MAX_EXTRACT_CACHE = 40;
   const extractCache = new Map();
 
-  async function runWithContextRetry(buildBody, initialLimit, toolName) {
-    try {
-      return await runGenerateRaw(buildBody(initialLimit), toolName);
-    } catch (err) {
-      if (/context length/i.test(err?.message || '')) {
-        const shrunk = Math.max(1200, Math.floor(initialLimit * 0.5));
-        return await runGenerateRaw(buildBody(shrunk), toolName);
-      }
-      throw err;
-    }
-  }
+  const runWithRetry =
+    typeof runGenerateWithContextRetry === 'function'
+      ? runGenerateWithContextRetry
+      : async (buildBody, initialLimit, toolName) => runGenerateRaw(buildBody(initialLimit), toolName);
 
   return {
     async ollama_run_and_triage(args = {}) {
@@ -581,7 +701,14 @@ export function createQaHandlers(deps) {
 
       await assertRunAllowed(cwdReal);
       const { resolvedCmd, cmdArgs } = await validateAndResolveCommand(cwdReal, args.command, args.args);
-      const timeoutSec = Math.max(5, Math.min(600, Number.isInteger(args.timeout_sec) ? args.timeout_sec : 180));
+      const isHeavyBuild = /(assembleRelease|bundleRelease|\bbuild\b|connectedAndroidTest)/i.test(
+        cmdArgs.join(' ')
+      );
+      const defaultTimeoutSec = isHeavyBuild ? 360 : 180;
+      const timeoutSec = Math.max(
+        5,
+        Math.min(900, Number.isInteger(args.timeout_sec) ? args.timeout_sec : defaultTimeoutSec)
+      );
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 40000;
 
       const started = Date.now();
@@ -640,9 +767,45 @@ export function createQaHandlers(deps) {
         };
       }
 
+      if (timedOut) {
+        const nonEmpty = combined.split('\n').filter((l) => l.trim());
+        const tailRaw = nonEmpty.slice(-25).join('\n');
+        const tail = tailRaw.length > 1800 ? tailRaw.slice(tailRaw.length - 1800) : tailRaw;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  ok: false,
+                  exit_code: exitCode,
+                  timed_out: true,
+                  timeout_sec: timeoutSec,
+                  duration_ms: durationMs,
+                  raw_chars: combined.length,
+                  tail,
+                  triage: {
+                    has_error: true,
+                    severity: 'error',
+                    primary_error: `Command timed out after ${timeoutSec}s`,
+                    locations: [],
+                    summary: `Command "${args.command} ${cmdArgs.join(' ')}" exceeded timeout_sec=${timeoutSec}s and was terminated (LLM triage skipped to avoid extra delay).`,
+                    suggested_next_step: `Re-run with a larger timeout_sec (up to 900s) or split the task into smaller commands (e.g. run assembleDebug and assembleRelease separately).`,
+                  },
+                  ...(args.save_raw_log ? { raw_log_file: args.save_raw_log } : {}),
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
-      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
-      const model = args.model || effectiveCodeModel;
+      const safeMaxChars = Math.min(maxChars, Math.max(6000, Math.floor(effectiveNumCtx * 1.25)));
+      const model = args.model || (args.deep ? effectiveVerifyModel : effectiveCodeModel);
+      const effectiveThink = typeof args.think === 'boolean' ? args.think : false;
       const schema = {
         type: 'object',
         properties: {
@@ -662,11 +825,12 @@ export function createQaHandlers(deps) {
         num_ctx: effectiveNumCtx,
         temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
         repeat_penalty: 1.1,
+        ...(effectiveThink === false && typeof args.max_tokens !== 'number' ? { max_tokens: 1024 } : {}),
       });
       const buildBody = (limit) => {
         const trimmedLog = trimLogDeterministically(combined, limit);
         const promptParts = [
-          `Analyze this failed command output (${args.command} ${cmdArgs.join(' ')}, exit code ${exitCode}${timedOut ? ', TIMED OUT' : ''}) and return a concise structured JSON error report.`,
+          `Analyze this failed command output (${args.command} ${cmdArgs.join(' ')}, exit code ${exitCode}) and return a concise structured JSON error report.`,
           args.focus ? `Focus especially on: ${args.focus}` : '',
           'Extract exact file:line locations if present.',
           `Output:\n---\n${trimmedLog}\n---`,
@@ -679,11 +843,11 @@ export function createQaHandlers(deps) {
           stream: false,
         };
         if (options) b.options = options;
-        applyCommonTopLevel(b, args);
+        applyCommonTopLevel(b, { ...args, think: effectiveThink });
         return b;
       };
 
-      const data = await runWithContextRetry(buildBody, safeMaxChars, 'ollama_run_and_triage');
+      const data = await runWithRetry(buildBody, safeMaxChars, 'ollama_run_and_triage');
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const triage = check.valid ? check.parsed : { parse_warning: true, raw_summary: cleaned };
@@ -696,7 +860,8 @@ export function createQaHandlers(deps) {
               {
                 ok: false,
                 exit_code: exitCode,
-                timed_out: timedOut,
+                timed_out: false,
+                model,
                 duration_ms: durationMs,
                 raw_chars: combined.length,
                 triage,
@@ -726,10 +891,10 @@ export function createQaHandlers(deps) {
         Math.min(60000, Number.isInteger(args.max_chars_per_file) ? args.max_chars_per_file : 24000)
       );
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
-      const maxTotalChars = Math.max(8000, Math.min(48000, Math.floor(effectiveNumCtx * 1.35)));
+      const maxTotalChars = Math.max(6000, Math.min(48000, Math.floor(effectiveNumCtx * 1.25)));
       const effectivePerFile = Math.min(
         maxPerFile,
-        Math.max(1500, Math.floor(maxTotalChars / args.files.length))
+        Math.max(800, Math.floor(maxTotalChars / args.files.length))
       );
 
       let rootReal = null;
@@ -751,7 +916,23 @@ export function createQaHandlers(deps) {
         if (rootReal && resolved !== rootReal && !resolved.startsWith(rootReal + path.sep)) {
           throw new Error(`Access denied: file "${fp}" escapes root_dir.`);
         }
-        const real = await fs.realpath(resolved);
+        let real;
+        try {
+          real = await fs.realpath(resolved);
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            const searchRoot = rootReal || (await resolveNearestExistingDir(resolved));
+            const suggestions = await findSimilarFiles(searchRoot, fp, AGENT_IGNORED_DIRS, 5);
+            const hint =
+              suggestions.length > 0
+                ? ` Did you mean: ${suggestions.join(', ')}?`
+                : '';
+            throw new Error(
+              `File not found: "${fp}".${hint} (Tip: use ollama_repo_map or ollama_semantic_search to locate paths first.)`
+            );
+          }
+          throw err;
+        }
         if (rootReal && real !== rootReal && !real.startsWith(rootReal + path.sep)) {
           throw new Error(`Access denied: symlink "${fp}" escapes root_dir.`);
         }
@@ -767,14 +948,17 @@ export function createQaHandlers(deps) {
         resolvedFiles.push({ real, label, fp });
       }
 
-      const model = args.model || effectiveCodeModel;
+      const useDeep = args.deep === true;
+      const model = args.model || (useDeep ? effectiveVerifyModel : effectiveCodeModel);
+      const effectiveThink = typeof args.think === 'boolean' ? args.think : (useDeep ? undefined : false);
       const cacheKey = JSON.stringify({
         files: fileMeta,
         question: args.question,
         model,
+        deep: useDeep,
         effectiveNumCtx,
         effectivePerFile,
-        think: args.think ?? null,
+        think: effectiveThink ?? null,
       });
 
       if (!args.bypass_cache && extractCache.has(cacheKey)) {
@@ -804,7 +988,7 @@ export function createQaHandlers(deps) {
           };
         }
         return {
-          content: [{ type: 'text', text: JSON.stringify({ ...cachedObj, cached: true }, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify({ ...cachedObj, model, cached: true }, null, 2) }],
         };
       }
 
@@ -851,7 +1035,7 @@ export function createQaHandlers(deps) {
         num_ctx: effectiveNumCtx,
         temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
         repeat_penalty: 1.15,
-        ...(args.think === false && typeof args.max_tokens !== 'number' ? { max_tokens: 1024 } : {}),
+        ...(effectiveThink === false && typeof args.max_tokens !== 'number' ? { max_tokens: 1280 } : {}),
       });
 
       const buildBody = (perFileLimit) => {
@@ -864,11 +1048,11 @@ export function createQaHandlers(deps) {
           stream: false,
         };
         if (options) b.options = options;
-        applyCommonTopLevel(b, args);
+        applyCommonTopLevel(b, { ...args, ...(effectiveThink !== undefined ? { think: effectiveThink } : {}) });
         return b;
       };
 
-      const data = await runWithContextRetry(buildBody, effectivePerFile, 'ollama_extract');
+      const data = await runWithRetry(buildBody, effectivePerFile, 'ollama_extract');
       const cleaned = stripMarkdownCodeFences(data.response ?? '');
       const check = validateJsonString(cleaned);
       const resultObj = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
@@ -904,7 +1088,7 @@ export function createQaHandlers(deps) {
       }
 
       return {
-        content: [{ type: 'text', text: JSON.stringify(resultObj, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify({ ...resultObj, model }, null, 2) }],
       };
     },
 
@@ -946,15 +1130,31 @@ export function createQaHandlers(deps) {
       }
 
       const deterministicFindings = scanDiffDeterministically(rawDiff, 40);
+      const { changedFiles, changedLines } = countDiffMetrics(rawDiff);
+      const hasHighDeterministic = deterministicFindings.some((f) => f.severity === 'high');
       const effectiveNumCtx = typeof args.num_ctx === 'number' ? args.num_ctx : effectiveDefaultNumCtx;
       const maxChars = typeof args.max_chars === 'number' && args.max_chars > 0 ? args.max_chars : 28000;
-      const safeMaxChars = Math.min(maxChars, Math.max(8000, Math.floor(effectiveNumCtx * 1.35)));
+      const safeMaxChars = Math.min(maxChars, Math.max(6000, Math.floor(effectiveNumCtx * 1.25)));
       const truncated = rawDiff.length > safeMaxChars;
+      const statusTrimmed = capToolOutput(statusOut.trim() || '(clean)', 1500);
       const statTrimmed = capToolOutput(statOut.trim(), 2000);
 
       let llmReview;
+      let model;
+      let useDeep = false;
+      let autoDeepEligible = false;
       if (args.include_llm_review !== false) {
-        const model = args.model || (args.deep ? effectiveVerifyModel : effectiveCodeModel);
+        autoDeepEligible =
+          Boolean(VERIFY_MODEL) &&
+          !args.model &&
+          args.deep === undefined &&
+          (Boolean(args.staged) ||
+            hasHighDeterministic ||
+            changedLines >= effectiveAutoDeepMinLines ||
+            changedFiles >= 4);
+        useDeep = args.deep === true || autoDeepEligible;
+        model = args.model || (useDeep ? effectiveVerifyModel : effectiveCodeModel);
+        const effectiveThink = typeof args.think === 'boolean' ? args.think : (useDeep ? undefined : false);
         const schema = {
           type: 'object',
           properties: {
@@ -980,26 +1180,27 @@ export function createQaHandlers(deps) {
         };
 
         const options = buildOptions({
-        ...args,
-        num_ctx: effectiveNumCtx,
-        temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
-        repeat_penalty: 1.1,
-      });
+          ...args,
+          num_ctx: effectiveNumCtx,
+          temperature: typeof args.temperature === 'number' ? args.temperature : 0.1,
+          repeat_penalty: 1.1,
+          ...(effectiveThink === false && typeof args.max_tokens !== 'number' ? { max_tokens: 1536 } : {}),
+        });
         const buildBody = (limit) => {
           const diffForModel = rawDiff.length > limit ? capToolOutput(rawDiff, limit) : rawDiff;
           const b = {
             model,
             system: 'You are a concise pre-commit code reviewer. Focus only on concrete bugs, security issues, regressions, and edge cases visible in the diff. Follow the JSON schema strictly.',
-            prompt: `Review these changes and report concrete risks only.\n\nGit status:\n${statusOut.trim() || '(clean)'}\n\nDiff stat:\n${statTrimmed}\n\nDiff:\n${diffForModel}`,
+            prompt: `Review these changes and report concrete risks only.\n\nGit status:\n${statusTrimmed}\n\nDiff stat:\n${statTrimmed}\n\nDiff:\n${diffForModel}`,
             format: schema,
             stream: false,
           };
           if (options) b.options = options;
-          applyCommonTopLevel(b, args);
+          applyCommonTopLevel(b, { ...args, ...(effectiveThink !== undefined ? { think: effectiveThink } : {}) });
           return b;
         };
 
-        const data = await runWithContextRetry(buildBody, safeMaxChars, 'ollama_review_changes');
+        const data = await runWithRetry(buildBody, safeMaxChars, 'ollama_review_changes');
         const cleaned = stripMarkdownCodeFences(data.response ?? '');
         const check = validateJsonString(cleaned);
         llmReview = check.valid ? check.parsed : { parse_warning: true, raw_output: cleaned };
@@ -1010,6 +1211,9 @@ export function createQaHandlers(deps) {
         repo_path: repoPath,
         staged: Boolean(args.staged),
         truncated,
+        changed_files: changedFiles,
+        changed_lines: changedLines,
+        ...(model ? { model, deep: useDeep, auto_deep: autoDeepEligible } : {}),
         deterministic_findings: deterministicFindings,
         ...(llmReview !== undefined ? { llm_review: llmReview } : {}),
       };
